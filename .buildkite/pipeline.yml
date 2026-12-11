@@ -51,6 +51,30 @@ steps:
       - if [ -f package-lock.json ]; then npm ci --no-audit --no-fund --prefer-offline; else npm install --no-audit --no-fund; fi
       - npm run build
 
+  - label: ":test_tube: Test frontend (web)"
+    key: frontend_test
+    agents:
+      queue: linux-ci
+    plugins:
+      - docker#v5.13.0:
+          image: "node:22-bookworm"
+          platform: linux/amd64
+          workdir: /workdir
+          environment:
+            - GIT_CONFIG_COUNT=1
+            - GIT_CONFIG_KEY_0=safe.directory
+            - GIT_CONFIG_VALUE_0=*
+    commands:
+      - cd web
+      - |
+        PINNED="$$(node -p "require('./package.json').packageManager || ''" | sed -e 's/^npm@//')"
+        if [ -n "$$PINNED" ]; then npm install -g "npm@$$PINNED"; fi
+      - if [ -f package-lock.json ]; then npm ci --no-audit --no-fund --prefer-offline; else npm install --no-audit --no-fund; fi
+      # `--run` is explicit: `npm test` is `vitest --coverage`, which stays in
+      # watch mode on a TTY. A unit-test failure must read as its own step, not
+      # as a build failure, so this is not folded into frontend_build.
+      - npm test -- --run
+
   - label: ":hammer: Build and test (python)"
     key: build
     depends_on:
@@ -108,6 +132,18 @@ steps:
           echo "attempt $$i: running=$$RUNNING health=$$HEALTH"
           if [ "$$HEALTH" = "healthy" ]; then
             echo "image starts and serves HTTP (healthcheck passed)"
+            # Health alone only proves what /healthz answers. It passed on a
+            # container that served no API at all (the stdlib harness answered
+            # /healthz and 404'd every /api/* route), so assert the two things
+            # the product is: the built page, and a real API route. /api/camera
+            # is 200 even with no tiny reachable - it reports the failure in its
+            # body - so it proves routing without needing a camera.
+            docker exec "$$CONTAINER" sh -ce '
+              html="$$(curl -fsS http://127.0.0.1:8850/)" || { echo "GET / failed" >&2; exit 1; }
+              case "$$html" in *"<!doctype html>"*) ;; *) echo "GET / did not return the built page" >&2; exit 1;; esac
+              curl -fsS http://127.0.0.1:8850/api/camera >/dev/null || { echo "GET /api/camera failed - the image serves no API" >&2; exit 1; }
+            '
+            echo "image serves the built page and /api/camera"
             exit 0
           fi
           if [ "$$RUNNING" != "true" ]; then

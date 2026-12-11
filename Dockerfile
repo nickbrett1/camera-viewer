@@ -48,7 +48,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 COPY --from=build /opt/venv /opt/venv
 COPY . .
 COPY --from=frontend /app/build ./web/build
-EXPOSE 3000
+EXPOSE 8850
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s CMD curl -fsS http://127.0.0.1:8850/healthz || exit 1
 CMD ["python", "-m", "camera_viewer"]
