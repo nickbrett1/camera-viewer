@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -164,53 +164,42 @@ def create_app(
 
     @app.get("/api/live")
     async def live(request: Request) -> StreamingResponse:
-        """Proxy ustreamer's MJPEG stream, counting viewers for the view test."""
+        """Proxy ustreamer's MJPEG stream, counting viewers for the view test.
+
+        The upstream stream is opened here and held in a stack for the response
+        to tear down, rather than opened twice: once to prove the stream is
+        healthy (so a dead tiny is a 503, not a broken 200) and once to read
+        from. One open, one release of the gate.
+        """
         await gate.enter()
+        stack = AsyncExitStack()
+        try:
+            content_type, chunks = await stack.enter_async_context(tiny.open_stream())
+        except TinyUnavailable as exc:
+            await stack.aclose()
+            await gate.leave()
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         async def body() -> AsyncIterator[bytes]:
             try:
-                async with tiny.open_stream() as (_, chunks):
-                    async for chunk in chunks():
-                        if await request.is_disconnected():
-                            break
-                        yield chunk
-            except TinyUnavailable as exc:
+                async for chunk in chunks():
+                    if await request.is_disconnected():
+                        break
+                    yield chunk
+            except TinyUnavailable:
                 # The headers are already sent by the time a mid-stream failure
                 # happens, so the honest move is to end the body cleanly and let
                 # the page's stall detector report it, rather than inject an
                 # error into a multipart stream that is not ours to format.
-                yield b""
-                _ = exc
+                pass
             finally:
                 await gate.leave()
+                await stack.aclose()
 
-        try:
-            async with tiny.open_stream() as (content_type, _):
-                _ = content_type
-        except TinyUnavailable as exc:
-            await gate.leave()
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-        # The content type has to be read from tiny, which means opening the
-        # upstream stream inside the generator; the probe above only proves it
-        # opens, so a dead tiny becomes a 503 instead of a broken response.
-        async def typed_body() -> AsyncIterator[bytes]:
-            try:
-                async with tiny.open_stream() as (content_type, chunks):
-                    _ = content_type
-                    async for chunk in chunks():
-                        if await request.is_disconnected():
-                            break
-                        yield chunk
-            except TinyUnavailable:
-                yield b""
-            finally:
-                await gate.leave()
-
-        return StreamingResponse(
-            typed_body(),
-            media_type="multipart/x-mixed-replace; boundary=--frame",
-        )
+        # tiny owns the boundary; matching it keeps the parts parseable even if
+        # it ever changes (ustreamer's default is --frame today).
+        media_type = content_type or "multipart/x-mixed-replace; boundary=--frame"
+        return StreamingResponse(body(), media_type=media_type)
 
     @app.post("/api/viewtest")
     async def viewtest() -> JSONResponse:
