@@ -1,15 +1,20 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // The document shell SvelteKit serves for every route. These assertions pin the
 // iOS home-screen fix that app.html documents in place: an opaque status bar,
 // no `viewport-fit=cover`, and a paint surface that is declared before any
 // stylesheet loads.
-const appHtml = readFileSync(
-  fileURLToPath(new URL("../src/app.html", import.meta.url)),
-  "utf8",
-);
+//
+// Resolve the path by string join, NOT `new URL(..., import.meta.url)`.
+// Under vitest's jsdom environment the global `URL` is jsdom's, not Node's,
+// so node:url's `fileURLToPath()` rejects it with
+// "TypeError: The URL must be of scheme file" and the whole suite fails to
+// load. `import.meta.url` is a plain string, so join it directly.
+const here = dirname(fileURLToPath(import.meta.url));
+const appHtml = readFileSync(join(here, "../src/app.html"), "utf8");
 
 // Parse the attribute instead of scanning the whole file: app.html's own
 // explanatory comment names `viewport-fit=cover`, so a substring check would

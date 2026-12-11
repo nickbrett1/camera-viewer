@@ -22,7 +22,7 @@ from .config import Config
 from .store import FrameStore
 from .tiny import TinyClient, TinyUnavailable
 
-WEB_DIST = Path("web/dist")
+WEB_DIST = Path("web/build")
 
 
 class LiveGate:
@@ -237,7 +237,7 @@ def create_app(
             """A missing bundle is a build step, not an empty request."""
             return JSONResponse(
                 status_code=503,
-                detail="web/dist is missing: run `cd web && npm ci && npm run build`",
+                detail="web/build is missing: run `cd web && npm install && npm run build`",
             )
 
     return app

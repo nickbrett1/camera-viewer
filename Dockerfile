@@ -8,7 +8,7 @@
 
 # Frontend stage: builds the Svelte app before the python build below.
 # The python image has no node, so this is a separate stage rather than a
-# step in the main one. Output lands in web/dist/
+# step in the main one. Output lands in web/build/
 # (see web/README.md).
 FROM node:22-bookworm AS frontend
 WORKDIR /app
@@ -34,7 +34,7 @@ RUN python -m venv /opt/venv \
     && if [ -f pyproject.toml ]; then \
          /opt/venv/bin/pip install --no-cache-dir .; \
        fi
-COPY --from=frontend /app/dist ./web/dist
+COPY --from=frontend /app/build ./web/build
 
 FROM python:3.12-slim
 WORKDIR /app
@@ -47,7 +47,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
 ENV PATH="/opt/venv/bin:$PATH"
 COPY --from=build /opt/venv /opt/venv
 COPY . .
-COPY --from=frontend /app/dist ./web/dist
+COPY --from=frontend /app/build ./web/build
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1

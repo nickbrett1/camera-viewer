@@ -2,7 +2,7 @@
 
 Binds 0.0.0.0:3000, answers GET /healthz with 200 and a
 JSON body ({"status": "ok"}), and serves the built frontend from
-web/dist. This is the *harness* genproj guarantees: the
+web/build. This is the *harness* genproj guarantees: the
 container comes up, serves the UI, and passes its own HEALTHCHECK. The wire
 protocol and business endpoints are yours - replace this module with your
 application.
@@ -20,7 +20,7 @@ HEALTH_PATH = "/healthz"
 # JSON, not a bare "ok": Homepage's `customapi` widget parses the health body
 # as JSON, so a plain-text reply makes the dashboard tile error.
 HEALTH_BODY = b'{"status": "ok"}'
-STATIC_DIR = Path("web/dist")
+STATIC_DIR = Path("web/build")
 
 
 class Handler(SimpleHTTPRequestHandler):
