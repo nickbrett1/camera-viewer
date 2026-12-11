@@ -7,10 +7,15 @@ run the whole proxy against a fake tiny with no camera and no network.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
+
+# What ustreamer declares on /stream. Used only when the header is absent, so a
+# boundary change on the tiny side cannot be silently mislabelled here.
+DEFAULT_MJPEG_TYPE = "multipart/x-mixed-replace; boundary=--frame"
 
 
 class TinyUnavailable(RuntimeError):
@@ -99,17 +104,26 @@ class TinyClient:
             raise TinyUnavailable(f"viewtest image failed: {exc}") from exc
         return resp.content
 
-    async def stream(self) -> AsyncIterator[bytes]:
-        """Proxy ustreamer's MJPEG stream as an iterator of raw byte chunks.
+    @asynccontextmanager
+    async def open_stream(self) -> AsyncIterator[tuple[str, Callable[[], AsyncIterator[bytes]]]]:
+        """Proxy ustreamer's MJPEG stream, yielding (content_type, chunks).
 
         Bytes are passed through untouched - no decode, no re-encode - so the
-        proxy costs a memcpy per chunk and not a codec.
+        proxy costs a memcpy per chunk and not a codec. The content type is
+        carried out with the body because a multipart response whose declared
+        boundary disagrees with the body is a stream the browser shows as
+        broken, and only ustreamer knows its own boundary.
         """
         try:
             async with self._http().stream("GET", f"{self._base}/stream") as resp:
                 resp.raise_for_status()
-                async for chunk in resp.aiter_bytes():
-                    if chunk:
-                        yield chunk
+                content_type = resp.headers.get("content-type", DEFAULT_MJPEG_TYPE)
+
+                async def chunks() -> AsyncIterator[bytes]:
+                    async for chunk in resp.aiter_bytes():
+                        if chunk:
+                            yield chunk
+
+                yield content_type, chunks
         except httpx.HTTPError as exc:
             raise TinyUnavailable(f"stream failed: {exc}") from exc
