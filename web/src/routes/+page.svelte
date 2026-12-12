@@ -56,14 +56,37 @@
   const objectUrls = [];
 
   const liveOpen = $derived(liveState === "connecting" || liveState === "live");
+  /** @type {string[]} */
   const problems = $derived(Array.isArray(camera?.problems) ? camera.problems : []);
   const online = $derived(Boolean(camera?.reachable));
+  // The server calls the camera unreachable when *either* upstream fails, but
+  // the live view only needs ustreamer: a missing brio-health must not lock the
+  // reader out of the stream that still works.
+  const ustreamerUp = $derived(
+    Boolean(camera) && !problems.some((problem) => String(problem).startsWith("ustreamer")),
+  );
   const facts = $derived(healthFacts(camera?.tiny));
   const ustreamer = $derived(camera?.ustreamer ?? null);
 
   const statusLabel = $derived(
-    checking ? "Checking" : liveState === "live" ? "Live" : online ? "Online" : "Offline",
+    checking
+      ? "Checking"
+      : liveState === "live"
+        ? "Live"
+        : online
+          ? "Online"
+          : ustreamerUp
+            ? "Degraded"
+            : "Offline",
   );
+  const statusTone = $derived(
+    online
+      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+      : ustreamerUp
+        ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+        : "border-slate-700 bg-slate-800/60 text-slate-300",
+  );
+  const dotTone = $derived(online ? "bg-emerald-400" : ustreamerUp ? "bg-amber-400" : "bg-slate-500");
 
   // The viewer falls back to the newest stored frame, so opening the page shows
   // the last thing the camera saw rather than an empty box.
@@ -118,8 +141,8 @@
     // An MJPEG <img> cannot report *why* it failed, so refuse up front when the
     // status line already knows tiny is unreachable: the reader gets the reason
     // instead of a stream that silently never paints.
-    if (!online) {
-      showNotice("The camera is not reachable, so there is no live stream to open.", "error");
+    if (!ustreamerUp) {
+      showNotice("ustreamer is not reachable on tiny, so there is no live stream to open.", "error");
       return;
     }
     stopLive();
@@ -243,15 +266,11 @@
 
       <div class="ml-auto flex items-center gap-2">
         <span
-          class="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium {online
-            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-            : 'border-slate-700 bg-slate-800/60 text-slate-300'}"
+          class="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium {statusTone}"
           aria-live="polite"
         >
           <span
-            class="size-1.5 rounded-full {online ? 'bg-emerald-400' : 'bg-slate-500'} {liveState === 'live'
-              ? 'animate-pulse'
-              : ''}"
+            class="size-1.5 rounded-full {dotTone} {liveState === 'live' ? 'animate-pulse' : ''}"
           ></span>
           {statusLabel}
         </span>
@@ -441,8 +460,14 @@
           <dl class="mt-3 space-y-2 text-sm">
             <div class="flex items-baseline justify-between gap-3">
               <dt class="text-slate-400">Reachable</dt>
-              <dd class={online ? "font-medium text-emerald-300" : "font-medium text-slate-300"}>
-                {checking ? "Checking…" : online ? "Yes" : "No"}
+              <dd
+                class="font-medium {online
+                  ? 'text-emerald-300'
+                  : ustreamerUp
+                    ? 'text-amber-200'
+                    : 'text-slate-300'}"
+              >
+                {checking ? "Checking…" : online ? "Yes" : ustreamerUp ? "Partial" : "No"}
               </dd>
             </div>
             <div class="flex items-baseline justify-between gap-3">

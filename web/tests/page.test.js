@@ -25,6 +25,16 @@ const cameraOffline = {
   tiny: {},
 };
 
+// ustreamer healthy, brio-health missing: the server calls this unreachable,
+// but the live stream is exactly what still works.
+const cameraDegraded = {
+  reachable: false,
+  problems: ["health: health failed: All connection attempts failed"],
+  live_viewers: 0,
+  ustreamer: { source: "brio", resolution: { width: 1920, height: 1080 } },
+  tiny: {},
+};
+
 const framesBody = {
   frames: [
     {
@@ -187,6 +197,23 @@ describe("camera viewer page", () => {
     expect(screen.getByRole("button", { name: "Start live view" })).toBeInTheDocument();
   });
 
+  it("calls a half-working camera degraded, not offline", async () => {
+    respond("GET", "/api/camera", () => json(cameraDegraded));
+    render(Page);
+    expect(await screen.findByText("Degraded")).toBeInTheDocument();
+    expect(screen.getByText("Partial")).toBeInTheDocument();
+    expect(screen.getByText("health: health failed: All connection attempts failed")).toBeInTheDocument();
+  });
+
+  it("still opens the live view when only brio-health is down", async () => {
+    respond("GET", "/api/camera", () => json(cameraDegraded));
+    render(Page);
+    await screen.findByText("Degraded");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+    expect(screen.getByAltText("Live camera view")).toBeInTheDocument();
+  });
+
   it("does not open a stream it knows cannot work", async () => {
     respond("GET", "/api/camera", () => json(cameraOffline));
     render(Page);
@@ -195,7 +222,7 @@ describe("camera viewer page", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
 
     expect(
-      screen.getByText("The camera is not reachable, so there is no live stream to open."),
+      screen.getByText("ustreamer is not reachable on tiny, so there is no live stream to open."),
     ).toBeInTheDocument();
     expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
   });
