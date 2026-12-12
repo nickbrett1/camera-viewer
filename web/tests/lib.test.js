@@ -2,10 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   errorMessage,
   formatBytes,
+  boxHealth,
+  cameraHealth,
   formatHealthValue,
   formatResolution,
   formatTime,
-  healthFacts,
   humanizeKey,
   ustreamerSource,
 } from "../src/lib/format.js";
@@ -68,18 +69,66 @@ describe("format helpers", () => {
     expect(formatHealthValue(Number.POSITIVE_INFINITY)).toBe("—");
   });
 
-  it("keeps only scalar health facts, capped", () => {
-    const facts = healthFacts({
-      cpu_temp_c: 47.5,
-      camera: true,
-      detail: { nested: 1 },
-      ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`k${i}`, i])),
+  const tiny = {
+    cpu_temp_c: 42,
+    load1: 0.031,
+    disk_free_gb: 211.9,
+    nic: "eth0",
+    nic_mbps: 10000,
+    camera_present: true,
+    brio_usb_speed: "5000M",
+    ustreamer: { running: true, pid: 1144, uptime_s: 12799.1, restarts: 0 },
+  };
+
+  it("puts the camera's own signals in the camera card", () => {
+    const facts = cameraHealth(tiny);
+    expect(facts.map((fact) => fact.key)).toEqual([
+      "camera_present",
+      "brio_usb_speed",
+      "streamer_restarts",
+      "streamer_uptime",
+    ]);
+    expect(facts.find((fact) => fact.key === "brio_usb_speed").value).toBe("5000M");
+    expect(facts.find((fact) => fact.key === "streamer_uptime").value).toBe("3 h 33 m");
+    expect(facts.every((fact) => fact.warn === false)).toBe(true);
+  });
+
+  it("flags a USB 2.0 link, an absent camera and a restarting streamer", () => {
+    const facts = cameraHealth({
+      camera_present: false,
+      brio_usb_speed: "480M",
+      ustreamer: { restarts: 3, uptime_s: 42 },
     });
-    expect(facts[0]).toEqual({ key: "cpu_temp_c", label: "Cpu temp c", value: "47.5" });
-    expect(facts).toHaveLength(6);
-    expect(facts.every((fact) => !fact.key.startsWith("detail"))).toBe(true);
-    expect(healthFacts(null)).toEqual([]);
-    expect(healthFacts("nope")).toEqual([]);
+    const warned = facts.filter((fact) => fact.warn).map((fact) => fact.key);
+    expect(warned).toEqual(["camera_present", "brio_usb_speed", "streamer_restarts"]);
+    // Uptime is a fact about the restart, not a second alarm about it.
+    expect(facts.find((fact) => fact.key === "streamer_uptime").value).toBe("42 s");
+  });
+
+  it("keeps the box numbers separate, with units, and never the container's veth", () => {
+    const facts = boxHealth(tiny);
+    expect(facts).toEqual([
+      { key: "cpu_temp_c", label: "CPU temp", value: "42.0 °C", warn: false },
+      { key: "load1", label: "Load (1 min)", value: "0.03", warn: false },
+      { key: "disk_free_gb", label: "Disk free", value: "211.9 GB", warn: false },
+    ]);
+    // `nic`/`nic_mbps` describe the container's eth0, not the USB adapter the
+    // camera shares a controller with: a number that answers the wrong
+    // question is worse than no number.
+    expect(facts.some((fact) => fact.key.startsWith("nic"))).toBe(false);
+  });
+
+  it("warns only past the thresholds the note actually sets", () => {
+    expect(boxHealth({ cpu_temp_c: 76 }).find((f) => f.key === "cpu_temp_c").warn).toBe(true);
+    expect(boxHealth({ cpu_temp_c: 75 }).find((f) => f.key === "cpu_temp_c").warn).toBe(false);
+    expect(boxHealth({ disk_free_gb: 4.9 }).find((f) => f.key === "disk_free_gb").warn).toBe(true);
+  });
+
+  it("returns no rows rather than junk when the reporter is down", () => {
+    for (const empty of [null, undefined, "nope", {}, []]) {
+      expect(cameraHealth(empty)).toEqual([]);
+      expect(boxHealth(empty)).toEqual([]);
+    }
   });
 
   it("prefers a real error message", () => {

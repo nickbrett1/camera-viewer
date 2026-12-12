@@ -21,7 +21,17 @@ const cameraOnline = {
       stream: { clients: 0 },
     },
   },
-  tiny: { cpu_temp_c: 47.5, disk_free_gb: 42, camera: true },
+  // What tiny:8081 actually answers, plus its supervisor block.
+  tiny: {
+    cpu_temp_c: 42,
+    load1: 0.03,
+    disk_free_gb: 211.9,
+    nic: "eth0",
+    nic_mbps: 10000,
+    camera_present: true,
+    brio_usb_speed: "5000M",
+    ustreamer: { running: true, pid: 1144, uptime_s: 12799.1, restarts: 0 },
+  },
 };
 
 const cameraOffline = {
@@ -211,6 +221,30 @@ describe("camera viewer page", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Stop live view" }));
     expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start live view" })).toBeInTheDocument();
+  });
+
+  it("separates what the camera is doing from what the box is doing", async () => {
+    render(Page);
+    await screen.findByText("Online");
+
+    // The camera card answers "can it see?" — device, USB link, supervisor.
+    expect(screen.getByText("Camera present")).toBeInTheDocument();
+    expect(screen.getByText("USB link")).toBeInTheDocument();
+    expect(screen.getByText("5000M")).toBeInTheDocument();
+    expect(screen.getByText("Streamer restarts")).toBeInTheDocument();
+    expect(screen.getByText("Streamer up for")).toBeInTheDocument();
+
+    // The box card answers "what is it like on the sill?" and says so.
+    expect(screen.getByText("The box on the sill")).toBeInTheDocument();
+    expect(screen.getByText("42.0 °C")).toBeInTheDocument();
+    expect(screen.getByText("0.03")).toBeInTheDocument();
+    expect(screen.getByText("211.9 GB")).toBeInTheDocument();
+    expect(screen.getByText(/Context, not alarms/)).toBeInTheDocument();
+
+    // `nic` is the container's veth, not the USB adapter the camera shares a
+    // controller with, so it must not be shown at all.
+    expect(screen.queryByText("eth0")).not.toBeInTheDocument();
+    expect(screen.queryByText("10000")).not.toBeInTheDocument();
   });
 
   it("calls a half-working camera degraded, not offline", async () => {

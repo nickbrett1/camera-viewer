@@ -5,8 +5,9 @@
     errorMessage,
     formatBytes,
     formatResolution,
+    boxHealth,
+    cameraHealth,
     formatTime,
-    healthFacts,
     humanizeKey,
     ustreamerSource,
   } from "$lib/format.js";
@@ -75,7 +76,10 @@
   const ustreamerUp = $derived(
     Boolean(camera) && !problems.some((problem) => String(problem).startsWith("ustreamer")),
   );
-  const facts = $derived(healthFacts(camera?.tiny));
+  // Two questions, two cards: what the camera is doing, and what the box it
+  // sits on looks like while it does it.
+  const cameraFacts = $derived(cameraHealth(camera?.tiny));
+  const boxFacts = $derived(boxHealth(camera?.tiny));
   // ustreamer's /state nests the useful part under `result.source`; unwrapping
   // it once here keeps the status strip from reading "—" for a resolution the
   // camera is plainly reporting.
@@ -543,20 +547,38 @@
               <dt class="text-slate-400">Live viewers</dt>
               <dd class="font-medium text-slate-200">{camera?.live_viewers ?? 0}</dd>
             </div>
+
+            <!-- Device and supervisor facts: each of these can explain a bad
+                 picture, which is why they belong here and not with the box
+                 numbers. -->
+            {#each cameraFacts as item (item.key)}
+              <div class="flex items-baseline justify-between gap-3">
+                <dt class="text-slate-400">{item.label}</dt>
+                <dd class="font-mono text-xs {item.warn ? 'font-semibold text-amber-300' : 'text-slate-200'}">
+                  {item.value}
+                </dd>
+              </div>
+            {/each}
           </dl>
         </section>
 
-        {#if facts.length > 0}
+        {#if boxFacts.length > 0}
           <section class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-            <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-400">Tiny health</h2>
+            <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-400">The box on the sill</h2>
             <dl class="mt-3 space-y-2 text-sm">
-              {#each facts as fact (fact.key)}
+              {#each boxFacts as item (item.key)}
                 <div class="flex items-baseline justify-between gap-3">
-                  <dt class="text-slate-400">{fact.label}</dt>
-                  <dd class="font-mono text-xs text-slate-200">{fact.value}</dd>
+                  <dt class="text-slate-400">{item.label}</dt>
+                  <dd class="font-mono text-xs {item.warn ? 'font-semibold text-amber-300' : 'text-slate-200'}">
+                    {item.value}
+                  </dd>
                 </div>
               {/each}
             </dl>
+            <p class="mt-3 text-[11px] leading-snug text-slate-500">
+              Context, not alarms: none of these stop the picture today. They matter when something else has already
+              gone wrong.
+            </p>
           </section>
         {/if}
 

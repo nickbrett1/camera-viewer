@@ -96,21 +96,97 @@ export function formatHealthValue(value) {
 }
 
 /**
- * Rows for the health card: only scalar values, because a nested object in a
- * definition list is noise. Capped so an expanded tiny payload cannot push the
- * page into a wall of diagnostics.
- * @param {unknown} health
- * @param {number} [limit]
- * @returns {{key: string, label: string, value: string}[]}
+ * The health payload answers two different questions, and mixing them is what
+ * makes it read as "something may be wrong" when nothing is:
+ *
+ * - **the camera** — is there a device, at what USB link, and has the streamer
+ *   had to be restarted? Every one of these can explain a bad picture.
+ * - **the box** — temperature, load, free disk. None of them stop the picture
+ *   at their current values; they are context for a failure, not a failure.
+ *
+ * `nic`/`nic_mbps` are deliberately dropped. They are read inside the
+ * container, so they describe the container's `eth0` veth pair (10000 Mb/s of
+ * virtual link), not the USB adapter the camera shares a controller with. A
+ * number that answers a different question than it appears to is worse than no
+ * number; the honest answer is `brio_usb_speed`.
  */
-export function healthFacts(health, limit = 6) {
+
+/**
+ * One row for a health card.
+ * @param {string} key
+ * @param {string} label
+ * @param {string} value
+ * @param {boolean} [warn]
+ * @returns {{key: string, label: string, value: string, warn: boolean}}
+ */
+function fact(key, label, value, warn = false) {
+  return { key, label, value, warn };
+}
+
+/** @param {number} seconds */
+function duration(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (days > 0) return `${days} d ${hours} h`;
+  if (hours > 0) return `${hours} h ${minutes} m`;
+  if (minutes > 0) return `${minutes} m`;
+  return `${total} s`;
+}
+
+/**
+ * @param {unknown} health the `tiny` block of /api/camera
+ * @returns {{key: string, label: string, value: string, warn: boolean}[]}
+ */
+export function cameraHealth(health) {
   if (!health || typeof health !== "object") return [];
+  /** @type {any} */
+  const payload = health;
   const facts = [];
-  for (const [key, raw] of Object.entries(health)) {
-    const value = formatHealthValue(raw);
-    if (value === null) continue;
-    facts.push({ key, label: humanizeKey(key), value });
-    if (facts.length >= limit) break;
+
+  if (typeof payload.camera_present === "boolean") {
+    facts.push(fact("camera_present", "Camera present", payload.camera_present ? "Yes" : "No", !payload.camera_present));
+  }
+  if (typeof payload.brio_usb_speed === "string") {
+    // 480M is USB 2.0: the Brio caps at 1080p there and a 4K capture simply
+    // fails, which is worth an amber row rather than a quiet string.
+    facts.push(fact("brio_usb_speed", "USB link", payload.brio_usb_speed, payload.brio_usb_speed === "480M"));
+  }
+
+  const streamer = payload.ustreamer;
+  if (streamer && typeof streamer === "object") {
+    if (typeof streamer.restarts === "number") {
+      facts.push(fact("streamer_restarts", "Streamer restarts", String(streamer.restarts), streamer.restarts > 0));
+    }
+    if (typeof streamer.uptime_s === "number") {
+      facts.push(fact("streamer_uptime", "Streamer up for", duration(streamer.uptime_s)));
+    }
+  }
+  return facts;
+}
+
+/**
+ * @param {unknown} health the `tiny` block of /api/camera
+ * @returns {{key: string, label: string, value: string, warn: boolean}[]}
+ */
+export function boxHealth(health) {
+  if (!health || typeof health !== "object") return [];
+  /** @type {any} */
+  const payload = health;
+  const facts = [];
+
+  if (typeof payload.cpu_temp_c === "number" && Number.isFinite(payload.cpu_temp_c)) {
+    // The 75 °C threshold is a placeholder from the design note until a summer
+    // day calibrates it; it is informational either way.
+    facts.push(fact("cpu_temp_c", "CPU temp", `${payload.cpu_temp_c.toFixed(1)} °C`, payload.cpu_temp_c > 75));
+  }
+  if (typeof payload.load1 === "number" && Number.isFinite(payload.load1)) {
+    facts.push(fact("load1", "Load (1 min)", payload.load1.toFixed(2)));
+  }
+  if (typeof payload.disk_free_gb === "number" && Number.isFinite(payload.disk_free_gb)) {
+    // A stored still is ~200 KB, so even a few GB is thousands of frames.
+    facts.push(fact("disk_free_gb", "Disk free", `${payload.disk_free_gb.toFixed(1)} GB`, payload.disk_free_gb < 5));
   }
   return facts;
 }
