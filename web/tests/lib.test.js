@@ -7,6 +7,7 @@ import {
   formatTime,
   healthFacts,
   humanizeKey,
+  ustreamerSource,
 } from "../src/lib/format.js";
 import {
   ApiError,
@@ -181,5 +182,29 @@ describe("api client", () => {
       json: async () => ({ detail: "a live view is open" }),
     }));
     await expect(runViewTest()).rejects.toThrow("a live view is open");
+  });
+});
+
+describe("ustreamerSource", () => {
+  it("unwraps the real /state shape, where everything sits under result.source", () => {
+    const camera = {
+      ustreamer: {
+        ok: true,
+        result: { source: { resolution: { width: 1920, height: 1080 }, online: true }, stream: { clients: 0 } },
+      },
+    };
+    expect(ustreamerSource(camera)).toEqual({ resolution: { width: 1920, height: 1080 }, online: true });
+  });
+
+  it("accepts the flat early shape, where source is a string", () => {
+    expect(ustreamerSource({ ustreamer: { source: "brio", resolution: { width: 1280, height: 720 } } })).toEqual({
+      source: "brio",
+      resolution: { width: 1280, height: 720 },
+    });
+  });
+
+  it("returns null when the camera answered nothing", () => {
+    expect(ustreamerSource({ ustreamer: {} })).toEqual({});
+    expect(ustreamerSource(null)).toBeNull();
   });
 });

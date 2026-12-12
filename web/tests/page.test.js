@@ -13,7 +13,14 @@ const cameraOnline = {
   reachable: true,
   problems: [],
   live_viewers: 0,
-  ustreamer: { source: "brio", resolution: { width: 1920, height: 1080 } },
+  ustreamer: {
+    ok: true,
+    result: {
+      encoder: { type: "HW", quality: 0 },
+      source: { resolution: { width: 1920, height: 1080 }, online: true, desired_fps: 15, captured_fps: 15 },
+      stream: { clients: 0 },
+    },
+  },
   tiny: { cpu_temp_c: 47.5, disk_free_gb: 42, camera: true },
 };
 
@@ -31,7 +38,14 @@ const cameraDegraded = {
   reachable: false,
   problems: ["health: health failed: All connection attempts failed"],
   live_viewers: 0,
-  ustreamer: { source: "brio", resolution: { width: 1920, height: 1080 } },
+  ustreamer: {
+    ok: true,
+    result: {
+      encoder: { type: "HW", quality: 0 },
+      source: { resolution: { width: 1920, height: 1080 }, online: true, desired_fps: 15, captured_fps: 15 },
+      stream: { clients: 0 },
+    },
+  },
   tiny: {},
 };
 
@@ -96,7 +110,9 @@ describe("camera viewer page", () => {
     render(Page);
     expect(await screen.findByText("Online")).toBeInTheDocument();
     expect(screen.getByText("1920×1080")).toBeInTheDocument();
-    expect(screen.getByText("brio")).toBeInTheDocument();
+    // The real /state shape nests resolution under result.source; the page
+    // must unwrap it rather than render a dash for a value the camera reports.
+    expect(screen.getByText("Desired fps")).toBeInTheDocument();
   });
 
   it("shows the newest stored frame instead of an empty viewer", async () => {

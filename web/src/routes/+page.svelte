@@ -8,6 +8,7 @@
     formatTime,
     healthFacts,
     humanizeKey,
+    ustreamerSource,
   } from "$lib/format.js";
 
   // A status line that only refreshes when a button is pressed goes stale in
@@ -66,7 +67,10 @@
     Boolean(camera) && !problems.some((problem) => String(problem).startsWith("ustreamer")),
   );
   const facts = $derived(healthFacts(camera?.tiny));
-  const ustreamer = $derived(camera?.ustreamer ?? null);
+  // ustreamer's /state nests the useful part under `result.source`; unwrapping
+  // it once here keeps the status strip from reading "—" for a resolution the
+  // camera is plainly reporting.
+  const ustreamer = $derived(ustreamerSource(camera));
 
   const statusLabel = $derived(
     checking
@@ -98,7 +102,11 @@
       kind: "latest",
       url: latest.url,
       label: "Latest capture",
-      detail: `${formatTime(latest.captured_at)} · ${formatResolution(latest)}`,
+      // Stills are stored without their dimensions, so the size is the honest
+      // second fact rather than a dash.
+      detail: `${formatTime(latest.captured_at)} · ${
+        formatResolution(latest) === "—" ? formatBytes(latest.bytes) : formatResolution(latest)
+      }`,
     };
   });
 
@@ -474,7 +482,10 @@
               <dt class="text-slate-400">Resolution</dt>
               <dd class="font-mono text-xs text-slate-200">{formatResolution(ustreamer)}</dd>
             </div>
-            {#each ["source", "encoder", "format"] as key (key)}
+            <!-- `captured_fps` is the honest one: `desired_fps` is what
+                 ustreamer was asked for, and low light or a USB fault shows up
+                 as a gap between the two. -->
+            {#each ["source", "encoder", "format", "desired_fps", "captured_fps"] as key (key)}
               {#if ustreamer && ustreamer[key] && typeof ustreamer[key] !== "object"}
                 <div class="flex items-baseline justify-between gap-3">
                   <dt class="text-slate-400">{humanizeKey(key)}</dt>

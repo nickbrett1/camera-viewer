@@ -33,6 +33,25 @@ export function formatTime(iso) {
 }
 
 /**
+ * The object carrying ustreamer's live state, across the shapes it arrives in.
+ *
+ * `/api/camera` forwards ustreamer's `/state` verbatim, and that wraps
+ * everything in `result` with the useful part under `source`. Rather than let
+ * that nesting leak into three places in the markup, it is unwrapped here — and
+ * the early flat shape (`{source: "brio", resolution}`) still works, which is
+ * what the tests mock.
+ * @param {{ustreamer?: any}} [camera]
+ */
+export function ustreamerSource(camera) {
+  const raw = camera?.ustreamer ?? camera;
+  const state = raw && typeof raw === "object" && raw.result ? raw.result : raw;
+  if (!state || typeof state !== "object") return null;
+  const source = state.source;
+  if (source && typeof source === "object") return source;
+  return state;
+}
+
+/**
  * `1920×1080` from a frame or from ustreamer's `resolution` object. Accepts
  * either the nested shape or width/height at the top level, because ustreamer
  * has used both across versions.
