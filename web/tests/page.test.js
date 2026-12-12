@@ -1,0 +1,214 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/svelte";
+import Page from "../src/routes/+page.svelte";
+
+/*
+ * The page talks to the python server over relative `fetch` urls, so the whole
+ * contract can be exercised in jsdom by routing on method + path. Responses are
+ * minimal stand-ins rather than real `Response` objects: jsdom does not supply
+ * one, and the page only reads `ok`, `statusText`, `json`, `blob` and headers.
+ */
+
+const cameraOnline = {
+  reachable: true,
+  problems: [],
+  live_viewers: 0,
+  ustreamer: { source: "brio", resolution: { width: 1920, height: 1080 } },
+  tiny: { cpu_temp_c: 47.5, disk_free_gb: 42, camera: true },
+};
+
+const cameraOffline = {
+  reachable: false,
+  problems: ["ustreamer: state failed: connection refused"],
+  live_viewers: 0,
+  ustreamer: {},
+  tiny: {},
+};
+
+const framesBody = {
+  frames: [
+    {
+      id: 7,
+      captured_at: "2026-01-02T03:04:05Z",
+      url: "/api/frames/2026/01/02/a-view.jpg",
+      bytes: 2048,
+      width: 1920,
+      height: 1080,
+      kind: "view",
+    },
+  ],
+};
+
+function json(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: "",
+    headers: { get: () => null },
+    json: async () => body,
+    blob: async () => new Blob([]),
+  };
+}
+
+let routes;
+
+function respond(method, path, handler) {
+  routes.set(`${method} ${path}`, handler);
+}
+
+beforeEach(() => {
+  routes = new Map();
+  respond("GET", "/api/camera", () => json(cameraOnline));
+  respond("GET", "/api/frames", () => json(framesBody));
+  globalThis.fetch = vi.fn(async (input, init) => {
+    const url = String(typeof input === "string" ? input : input.url);
+    const key = `${init?.method ?? "GET"} ${url.split("?")[0]}`;
+    const handler = routes.get(key);
+    if (!handler) throw new Error(`unexpected fetch: ${key}`);
+    return handler(init);
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("camera viewer page", () => {
+  it("replaces the SvelteKit starter with the camera heading", async () => {
+    render(Page);
+    expect(screen.getByRole("heading", { name: "Camera viewer" })).toBeInTheDocument();
+    expect(screen.queryByText("Welcome to SvelteKit")).not.toBeInTheDocument();
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+  });
+
+  it("reports the camera as online and shows its resolution", async () => {
+    render(Page);
+    expect(await screen.findByText("Online")).toBeInTheDocument();
+    expect(screen.getByText("1920×1080")).toBeInTheDocument();
+    expect(screen.getByText("brio")).toBeInTheDocument();
+  });
+
+  it("shows the newest stored frame instead of an empty viewer", async () => {
+    render(Page);
+    const image = await screen.findByAltText("Latest capture");
+    expect(image).toHaveAttribute("src", "/api/frames/2026/01/02/a-view.jpg");
+    expect(screen.getByText("Still")).toBeInTheDocument();
+  });
+
+  it("renders the offline state and the server's problems", async () => {
+    respond("GET", "/api/camera", () => json(cameraOffline));
+    respond("GET", "/api/frames", () => json({ frames: [] }));
+    render(Page);
+    expect(await screen.findByText("Offline")).toBeInTheDocument();
+    expect(screen.getByText("ustreamer: state failed: connection refused")).toBeInTheDocument();
+    expect(screen.getByText("No image yet")).toBeInTheDocument();
+  });
+
+  it("takes a still, shows it and reloads the gallery", async () => {
+    const jpeg = new Blob(["jpeg"], { type: "image/jpeg" });
+    respond("POST", "/api/snapshot", () => ({
+      ok: true,
+      status: 200,
+      statusText: "",
+      headers: { get: (name) => (name.toLowerCase() === "x-frame-id" ? "42" : null) },
+      json: async () => ({}),
+      blob: async () => jpeg,
+    }));
+    const createObjectURL = vi.fn(() => "blob:still-42");
+    globalThis.URL.createObjectURL = createObjectURL;
+    globalThis.URL.revokeObjectURL = vi.fn();
+
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "Take still" }));
+
+    expect(await screen.findByText("Still captured and stored.")).toBeInTheDocument();
+    expect(createObjectURL).toHaveBeenCalledWith(jpeg);
+    expect(screen.getByAltText("Still")).toHaveAttribute("src", "blob:still-42");
+    expect(screen.getByText("Frame #42")).toBeInTheDocument();
+    const snapshotCall = globalThis.fetch.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(snapshotCall?.[0]).toBe("/api/snapshot");
+  });
+
+  it("surfaces a refused still instead of failing silently", async () => {
+    respond("POST", "/api/snapshot", () =>
+      json({ detail: "a live view is open; stop it before taking a still" }, 409),
+    );
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "Take still" }));
+    expect(
+      await screen.findByText("a live view is open; stop it before taking a still"),
+    ).toBeInTheDocument();
+  });
+
+  it("runs the full-resolution test and shows its result", async () => {
+    respond("POST", "/api/viewtest", () =>
+      json({
+        frame: {
+          id: 9,
+          captured_at: "2026-01-02T04:00:00Z",
+          url: "/api/frames/2026/01/02/b-viewtest.jpg",
+          bytes: 4096,
+          width: 3840,
+          height: 2160,
+          kind: "viewtest",
+        },
+        tiny: {},
+      }),
+    );
+
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "Full-res test" }));
+
+    expect(
+      await screen.findByText("Full-resolution capture taken at 3840×2160."),
+    ).toBeInTheDocument();
+    expect(screen.getByAltText("Full-resolution test")).toHaveAttribute(
+      "src",
+      "/api/frames/2026/01/02/b-viewtest.jpg",
+    );
+  });
+
+  it("opens the live stream and closes it again", async () => {
+    render(Page);
+    await screen.findByText("Online");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+    const live = screen.getByAltText("Live camera view");
+    expect(live.getAttribute("src")).toMatch(/^\/api\/live\?t=/);
+    // Stills are refused while the stream holds the device.
+    expect(screen.getByRole("button", { name: "Take still" })).toBeDisabled();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Stop live view" }));
+    expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start live view" })).toBeInTheDocument();
+  });
+
+  it("does not open a stream it knows cannot work", async () => {
+    respond("GET", "/api/camera", () => json(cameraOffline));
+    render(Page);
+    await screen.findByText("Offline");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+
+    expect(
+      screen.getByText("The camera is not reachable, so there is no live stream to open."),
+    ).toBeInTheDocument();
+    expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
+  });
+
+  it("opens a stored frame in a dialog and closes on Escape", async () => {
+    render(Page);
+    await screen.findByText("Online");
+
+    await fireEvent.click(screen.getByRole("button", { name: /Stored frame from/ }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("2.0 KB")).toBeInTheDocument();
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});

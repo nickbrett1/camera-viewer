@@ -1,1 +1,19 @@
 @import "tailwindcss";
+
+/*
+ * The page is a dark viewer: it is mostly a black rectangle (a camera feed),
+ * and a white gutter around it is both ugly and blinding at night. Setting the
+ * colour scheme and the body background here means overscroll and the iOS
+ * status-bar surface (app.html inherits `background-color`) match the page
+ * instead of flashing white.
+ */
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  min-height: 100%;
+  background-color: #020617;
+  color: #e2e8f0;
+}

@@ -1,24 +1,525 @@
 <script>
-	let count = $state(0);
+  import { onMount } from "svelte";
+  import { getCamera, getFrames, liveStreamUrl, runViewTest, takeSnapshot } from "$lib/api.js";
+  import {
+    errorMessage,
+    formatBytes,
+    formatResolution,
+    formatTime,
+    healthFacts,
+    humanizeKey,
+  } from "$lib/format.js";
 
-	function increment() {
-		count += 1;
-	}
+  // A status line that only refreshes when a button is pressed goes stale in
+  // the one case it matters: the camera dropping out while the page is open.
+  const POLL_MS = 10_000;
+  // An MJPEG <img> fires no `load`; the only honest signal that frames are
+  // arriving is naturalWidth becoming non-zero. If that has not happened after
+  // this long, the stream is not coming and the page says so instead of
+  // spinning forever.
+  const STREAM_GRACE_MS = 12_000;
+  const GALLERY_LIMIT = 24;
+
+  /** @type {any} */
+  let camera = $state(null);
+  let cameraError = $state("");
+  let checking = $state(true);
+
+  /** @type {any[]} */
+  let frames = $state([]);
+  let framesError = $state("");
+
+  // The literal cast keeps the union wide: `$state("idle")` alone infers the
+  // literal type "idle", which makes every later comparison a type error.
+  let liveState = $state(/** @type {"idle"|"connecting"|"live"|"error"} */ ("idle"));
+  let liveError = $state("");
+  let streamToken = $state("");
+
+  /** @type {{kind: string, url: string, label: string, detail: string}} */
+  let viewer = $state({ kind: "none", url: "", label: "", detail: "" });
+  /** @type {any} */
+  let selected = $state(null);
+
+  let busy = $state(/** @type {""|"snapshot"|"viewtest"} */ (""));
+  let notice = $state("");
+  let noticeKind = $state(/** @type {"info"|"error"} */ ("info"));
+
+  /** @type {HTMLImageElement|null} */
+  let liveImg = $state(null);
+  /** @type {ReturnType<typeof setInterval>|undefined} */
+  let pollTimer;
+  /** @type {ReturnType<typeof setInterval>|undefined} */
+  let probeTimer;
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
+  let graceTimer;
+  /** @type {string[]} */
+  const objectUrls = [];
+
+  const liveOpen = $derived(liveState === "connecting" || liveState === "live");
+  const problems = $derived(Array.isArray(camera?.problems) ? camera.problems : []);
+  const online = $derived(Boolean(camera?.reachable));
+  const facts = $derived(healthFacts(camera?.tiny));
+  const ustreamer = $derived(camera?.ustreamer ?? null);
+
+  const statusLabel = $derived(
+    checking ? "Checking" : liveState === "live" ? "Live" : online ? "Online" : "Offline",
+  );
+
+  // The viewer falls back to the newest stored frame, so opening the page shows
+  // the last thing the camera saw rather than an empty box.
+  const shown = $derived.by(() => {
+    if (viewer.kind !== "none") return viewer;
+    const latest = frames[0];
+    if (!latest) return null;
+    return {
+      kind: "latest",
+      url: latest.url,
+      label: "Latest capture",
+      detail: `${formatTime(latest.captured_at)} · ${formatResolution(latest)}`,
+    };
+  });
+
+  /**
+   * @param {string} text
+   * @param {"info"|"error"} [kind]
+   */
+  function showNotice(text, kind = "info") {
+    notice = text;
+    noticeKind = kind;
+  }
+
+  async function refreshCamera() {
+    try {
+      camera = await getCamera();
+      cameraError = "";
+    } catch (error) {
+      camera = null;
+      cameraError = errorMessage(error, "Could not reach the server");
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function refreshFrames() {
+    try {
+      frames = (await getFrames(GALLERY_LIMIT)).frames ?? [];
+      framesError = "";
+    } catch (error) {
+      framesError = errorMessage(error, "Could not load stored frames");
+    }
+  }
+
+  async function refreshAll() {
+    checking = true;
+    await Promise.all([refreshCamera(), refreshFrames()]);
+  }
+
+  function startLive() {
+    // An MJPEG <img> cannot report *why* it failed, so refuse up front when the
+    // status line already knows tiny is unreachable: the reader gets the reason
+    // instead of a stream that silently never paints.
+    if (!online) {
+      showNotice("The camera is not reachable, so there is no live stream to open.", "error");
+      return;
+    }
+    stopLive();
+    liveError = "";
+    streamToken = String(Date.now());
+    liveState = "connecting";
+
+    probeTimer = setInterval(() => {
+      if (liveImg && liveImg.naturalWidth > 0) {
+        liveState = "live";
+        clearInterval(probeTimer);
+      }
+    }, 200);
+
+    graceTimer = setTimeout(() => {
+      if (liveState === "connecting") {
+        liveState = "error";
+        liveError = "The stream opened but sent no frames. Is ustreamer running on tiny?";
+        clearInterval(probeTimer);
+      }
+    }, STREAM_GRACE_MS);
+  }
+
+  function stopLive() {
+    clearInterval(probeTimer);
+    clearTimeout(graceTimer);
+    probeTimer = undefined;
+    graceTimer = undefined;
+    liveState = "idle";
+    liveError = "";
+    streamToken = "";
+  }
+
+  function onStreamError() {
+    if (!liveOpen) return;
+    clearInterval(probeTimer);
+    clearTimeout(graceTimer);
+    liveState = "error";
+    liveError = "The live stream ended. Start it again once the camera is free.";
+  }
+
+  async function snapshot() {
+    if (busy) return;
+    busy = "snapshot";
+    try {
+      const { blob, frameId } = await takeSnapshot();
+      const url = URL.createObjectURL(blob);
+      objectUrls.push(url);
+      viewer = {
+        kind: "still",
+        url,
+        label: "Still",
+        detail: frameId ? `Frame #${frameId}` : "Stored on the camera host",
+      };
+      showNotice("Still captured and stored.");
+      await refreshFrames();
+    } catch (error) {
+      showNotice(errorMessage(error, "The still could not be taken"), "error");
+    } finally {
+      busy = "";
+    }
+  }
+
+  async function viewTest() {
+    if (busy) return;
+    busy = "viewtest";
+    try {
+      const data = await runViewTest();
+      viewer = {
+        kind: "viewtest",
+        url: data.frame.url,
+        label: "Full-resolution test",
+        detail: `${formatResolution(data.frame)} · ${formatBytes(data.frame.bytes)}`,
+      };
+      showNotice(`Full-resolution capture taken at ${formatResolution(data.frame)}.`);
+      await refreshFrames();
+    } catch (error) {
+      showNotice(errorMessage(error, "The view test could not run"), "error");
+    } finally {
+      busy = "";
+    }
+  }
+
+  onMount(() => {
+    refreshAll();
+    pollTimer = setInterval(refreshCamera, POLL_MS);
+    return () => {
+      clearInterval(pollTimer);
+      stopLive();
+      for (const url of objectUrls) URL.revokeObjectURL(url);
+    };
+  });
 </script>
 
-<!--
-  The title belongs to the route, not to app.html. `app.html` is shared by
-  every route, so a static <title> there would duplicate with any page that
-  later sets its own title via <svelte:head>. Per-route ownership scales; a
-  shared static title does not.
--->
 <svelte:head>
-	<title>camera-viewer</title>
+  <title>Camera viewer</title>
+  <meta name="theme-color" content="#020617" />
 </svelte:head>
 
-<h1>Welcome to SvelteKit</h1>
-<p>Visit <a href="https://kit.svelte.dev">kit.svelte.dev</a> to read the documentation</p>
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key === "Escape") selected = null;
+  }}
+/>
 
-<button onclick={increment}>
-	Clicks: {count}
-</button>
+<div class="min-h-screen bg-slate-950 text-slate-100">
+  <div class="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-6 sm:px-6 lg:py-10">
+    <header class="flex flex-wrap items-center gap-4">
+      <div class="flex items-center gap-3">
+        <span class="grid size-11 shrink-0 place-items-center rounded-xl bg-cyan-500/15 text-cyan-300">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="size-6" aria-hidden="true">
+            <path d="M4 8h2.5l1.5-2h8l1.5 2H20a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
+            <circle cx="12" cy="13.5" r="3.5" />
+          </svg>
+        </span>
+        <div>
+          <h1 class="text-xl font-semibold tracking-tight">Camera viewer</h1>
+          <p class="text-xs text-slate-400">Live view, stills and full-resolution tests from tiny.</p>
+        </div>
+      </div>
+
+      <div class="ml-auto flex items-center gap-2">
+        <span
+          class="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium {online
+            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+            : 'border-slate-700 bg-slate-800/60 text-slate-300'}"
+          aria-live="polite"
+        >
+          <span
+            class="size-1.5 rounded-full {online ? 'bg-emerald-400' : 'bg-slate-500'} {liveState === 'live'
+              ? 'animate-pulse'
+              : ''}"
+          ></span>
+          {statusLabel}
+        </span>
+        <button
+          type="button"
+          onclick={refreshAll}
+          disabled={checking}
+          class="rounded-lg border border-slate-700 bg-slate-800/60 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
+        >
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    {#if notice}
+      <div
+        role="status"
+        class="flex items-start gap-2 rounded-xl border px-4 py-3 text-sm {noticeKind === 'error'
+          ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+          : 'border-cyan-500/30 bg-cyan-500/10 text-cyan-100'}"
+      >
+        <span class="flex-1">{notice}</span>
+        <button
+          type="button"
+          onclick={() => (notice = "")}
+          class="rounded px-1 text-xs opacity-70 hover:opacity-100"
+          aria-label="Dismiss message">✕</button
+        >
+      </div>
+    {/if}
+
+    {#if cameraError}
+      <p class="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+        {cameraError}
+      </p>
+    {/if}
+
+    <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <div class="flex flex-col gap-4">
+        <section class="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 shadow-lg shadow-black/20">
+          <div class="relative aspect-video w-full bg-black">
+            {#if liveOpen}
+              <img
+                bind:this={liveImg}
+                src={liveStreamUrl(streamToken)}
+                alt="Live camera view"
+                class="h-full w-full object-contain"
+                onerror={onStreamError}
+              />
+              <span
+                class="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-rose-600/90 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-white"
+              >
+                <span class="size-1.5 animate-pulse rounded-full bg-white"></span> Live
+              </span>
+              {#if liveState === "connecting"}
+                <div class="absolute inset-0 grid place-items-center bg-black/60 text-sm text-slate-300">
+                  Connecting to the camera…
+                </div>
+              {/if}
+            {:else if shown}
+              <img src={shown.url} alt={shown.label} class="h-full w-full object-contain" />
+              <div
+                class="absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 bg-gradient-to-t from-black/80 to-transparent px-3 pb-3 pt-10 text-xs"
+              >
+                <span class="font-medium text-slate-100">{shown.label}</span>
+                <span class="text-slate-300">{shown.detail}</span>
+              </div>
+            {:else}
+              <div class="grid h-full place-items-center px-6 text-center">
+                <div class="flex flex-col items-center gap-2 text-slate-500">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" class="size-10" aria-hidden="true">
+                    <path d="M4 8h2.5l1.5-2h8l1.5 2H20a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
+                    <circle cx="12" cy="13.5" r="3.5" />
+                  </svg>
+                  <p class="text-sm font-medium text-slate-400">No image yet</p>
+                  <p class="max-w-xs text-xs">Start the live view, or take a still to store the first frame.</p>
+                </div>
+              </div>
+            {/if}
+          </div>
+
+          {#if liveError}
+            <p class="border-t border-rose-500/20 bg-rose-500/10 px-4 py-2 text-xs text-rose-200">{liveError}</p>
+          {/if}
+
+          <div class="flex flex-wrap items-center gap-2 border-t border-slate-800 p-3">
+            {#if liveOpen}
+              <button
+                type="button"
+                onclick={stopLive}
+                class="rounded-lg bg-rose-500 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-rose-400"
+              >
+                Stop live view
+              </button>
+            {:else}
+              <button
+                type="button"
+                onclick={startLive}
+                class="rounded-lg bg-cyan-500 px-3.5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400"
+              >
+                Start live view
+              </button>
+            {/if}
+
+            <button
+              type="button"
+              onclick={snapshot}
+              disabled={liveOpen || busy !== ""}
+              title={liveOpen ? "Stop the live view first: ustreamer holds the device" : "Take and store one still"}
+              class="rounded-lg border border-slate-700 bg-slate-800/60 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {busy === "snapshot" ? "Taking still…" : "Take still"}
+            </button>
+
+            <button
+              type="button"
+              onclick={viewTest}
+              disabled={liveOpen || busy !== ""}
+              title={liveOpen
+                ? "Stop the live view first: the view test stops ustreamer"
+                : "One-shot full-resolution capture (stops ustreamer briefly)"}
+              class="rounded-lg border border-slate-700 bg-slate-800/60 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {busy === "viewtest" ? "Capturing…" : "Full-res test"}
+            </button>
+
+            <span class="ml-auto text-xs text-slate-400">
+              {formatResolution(ustreamer)} · {camera?.live_viewers ?? 0} viewer{(camera?.live_viewers ?? 0) === 1
+                ? ""
+                : "s"}
+            </span>
+          </div>
+        </section>
+
+        <section class="rounded-2xl border border-slate-800 bg-slate-900/60">
+          <div class="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+            <h2 class="text-sm font-semibold tracking-tight">Stored frames</h2>
+            <button
+              type="button"
+              onclick={refreshFrames}
+              class="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 transition hover:bg-slate-800"
+            >
+              Reload
+            </button>
+          </div>
+
+          {#if framesError}
+            <p class="px-4 py-6 text-sm text-rose-300">{framesError}</p>
+          {:else if frames.length === 0}
+            <p class="px-4 py-6 text-sm text-slate-400">
+              Nothing stored yet. A still or a full-res test lands here.
+            </p>
+          {:else}
+            <ul class="grid grid-cols-2 gap-3 p-3 sm:grid-cols-3 md:grid-cols-4">
+              {#each frames as frame (frame.id)}
+                <li>
+                  <button
+                    type="button"
+                    onclick={() => (selected = frame)}
+                    class="group block w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950 text-left transition hover:border-cyan-500/50"
+                  >
+                    <span class="block aspect-video w-full overflow-hidden bg-black">
+                      <img
+                        src={frame.url}
+                        alt="Stored frame from {formatTime(frame.captured_at)}"
+                        loading="lazy"
+                        class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                      />
+                    </span>
+                    <span class="block px-2.5 py-2">
+                      <span class="block text-[11px] font-medium text-slate-200">
+                        {frame.kind === "viewtest" ? "Full-res test" : frame.kind === "manual" ? "Manual" : "Still"}
+                      </span>
+                      <span class="block text-[11px] text-slate-400">{formatTime(frame.captured_at)}</span>
+                    </span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+      </div>
+
+      <aside class="flex flex-col gap-4">
+        <section class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+          <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-400">Camera</h2>
+          <dl class="mt-3 space-y-2 text-sm">
+            <div class="flex items-baseline justify-between gap-3">
+              <dt class="text-slate-400">Reachable</dt>
+              <dd class={online ? "font-medium text-emerald-300" : "font-medium text-slate-300"}>
+                {checking ? "Checking…" : online ? "Yes" : "No"}
+              </dd>
+            </div>
+            <div class="flex items-baseline justify-between gap-3">
+              <dt class="text-slate-400">Resolution</dt>
+              <dd class="font-mono text-xs text-slate-200">{formatResolution(ustreamer)}</dd>
+            </div>
+            {#each ["source", "encoder", "format"] as key (key)}
+              {#if ustreamer && ustreamer[key] && typeof ustreamer[key] !== "object"}
+                <div class="flex items-baseline justify-between gap-3">
+                  <dt class="text-slate-400">{humanizeKey(key)}</dt>
+                  <dd class="truncate font-mono text-xs text-slate-200">{ustreamer[key]}</dd>
+                </div>
+              {/if}
+            {/each}
+            <div class="flex items-baseline justify-between gap-3">
+              <dt class="text-slate-400">Live viewers</dt>
+              <dd class="font-medium text-slate-200">{camera?.live_viewers ?? 0}</dd>
+            </div>
+          </dl>
+        </section>
+
+        {#if facts.length > 0}
+          <section class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+            <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-400">Tiny health</h2>
+            <dl class="mt-3 space-y-2 text-sm">
+              {#each facts as fact (fact.key)}
+                <div class="flex items-baseline justify-between gap-3">
+                  <dt class="text-slate-400">{fact.label}</dt>
+                  <dd class="font-mono text-xs text-slate-200">{fact.value}</dd>
+                </div>
+              {/each}
+            </dl>
+          </section>
+        {/if}
+
+        {#if problems.length > 0}
+          <section class="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
+            <h2 class="text-xs font-semibold uppercase tracking-wide text-amber-200">Problems</h2>
+            <ul class="mt-2 space-y-1 text-xs text-amber-100">
+              {#each problems as problem, index (index)}
+                <li>{problem}</li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
+      </aside>
+    </div>
+  </div>
+</div>
+
+{#if selected}
+  <div
+    class="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4 backdrop-blur-sm"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Stored frame"
+  >
+    <button
+      type="button"
+      class="absolute inset-0 cursor-zoom-out"
+      onclick={() => (selected = null)}
+      aria-label="Close frame"
+    ></button>
+    <figure class="relative max-h-full w-full max-w-4xl overflow-hidden rounded-2xl border border-slate-700 bg-slate-950">
+      <img src={selected.url} alt="Stored frame" class="max-h-[80vh] w-full object-contain" />
+      <figcaption class="flex flex-wrap items-center gap-3 border-t border-slate-800 px-4 py-3 text-xs text-slate-300">
+        <span class="font-medium text-slate-100">{formatTime(selected.captured_at)}</span>
+        <span>{formatResolution(selected)}</span>
+        <span>{formatBytes(selected.bytes)}</span>
+        <button
+          type="button"
+          onclick={() => (selected = null)}
+          class="ml-auto rounded-lg border border-slate-700 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
+        >
+          Close
+        </button>
+      </figcaption>
+    </figure>
+  </div>
+{/if}

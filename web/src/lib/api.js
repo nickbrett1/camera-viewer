@@ -1,0 +1,105 @@
+/**
+ * The browser side of the camera-viewer API.
+ *
+ * Every call goes through `fetch` against the same origin: the python server
+ * both serves this bundle and proxies the camera, so there is no second origin
+ * and no CORS preflight to get wrong.
+ *
+ * The server reports *states* rather than only success: an unreachable tiny is
+ * a 200 from /api/camera with `reachable: false`, while a still or a live view
+ * genuinely cannot be produced and answers 503. Failures are therefore turned
+ * into an `ApiError` carrying the server's own `detail`, so the page can show
+ * the reason (tiny said X) instead of a status number.
+ */
+
+export class ApiError extends Error {
+  /**
+   * @param {string} message
+   * @param {number} status
+   */
+  constructor(message, status) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/**
+ * Turn a non-2xx response into an ApiError, preferring FastAPI's `detail`.
+ * @param {Response} res
+ * @returns {Promise<ApiError>}
+ */
+async function toError(res) {
+  let detail = res.statusText || `HTTP ${res.status}`;
+  try {
+    const body = await res.json();
+    if (body && typeof body.detail === "string" && body.detail) {
+      detail = body.detail;
+    }
+  } catch {
+    // Not JSON (a proxy error page, a truncated body): the status line stands.
+  }
+  return new ApiError(detail, res.status);
+}
+
+/**
+ * GET a JSON document, throwing ApiError on a non-2xx.
+ * @param {string} url
+ * @returns {Promise<any>}
+ */
+async function getJson(url) {
+  const res = await fetch(url, { headers: { accept: "application/json" } });
+  if (!res.ok) throw await toError(res);
+  return res.json();
+}
+
+/**
+ * Current camera state. Never a failure when tiny is simply unreachable: the
+ * body says `reachable: false` and lists the problems, which is what the
+ * status line renders.
+ */
+export function getCamera() {
+  return getJson("/api/camera");
+}
+
+/**
+ * The newest stored frames, newest first.
+ * @param {number} [limit]
+ */
+export function getFrames(limit = 24) {
+  return getJson(`/api/frames?limit=${limit}`);
+}
+
+/**
+ * Take one still. The server stores it and returns the JPEG itself.
+ * @returns {Promise<{blob: Blob, frameId: string | null}>}
+ */
+export async function takeSnapshot() {
+  const res = await fetch("/api/snapshot", { method: "POST" });
+  if (!res.ok) throw await toError(res);
+  return { blob: await res.blob(), frameId: res.headers.get("x-frame-id") };
+}
+
+/**
+ * Run the one-shot full-resolution capture. tiny stops ustreamer, shoots, and
+ * restarts it, so this is slow by nature and refuses while a live view is open.
+ * POST because it mutates the camera's state, which is also why it is not
+ * retried automatically.
+ */
+export async function runViewTest() {
+  const res = await fetch("/api/viewtest", {
+    method: "POST",
+    headers: { accept: "application/json" },
+  });
+  if (!res.ok) throw await toError(res);
+  return res.json();
+}
+
+/**
+ * The live MJPEG stream url. A cache-busting token is part of the url so a
+ * restart opens a new connection instead of reusing a finished one.
+ * @param {string} token
+ */
+export function liveStreamUrl(token) {
+  return `/api/live?t=${encodeURIComponent(token)}`;
+}
