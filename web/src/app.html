@@ -2,7 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <link rel="icon" href="%sveltekit.assets%/favicon.png" />
+    <!--
+      SVG first: it stays sharp in every tab and bookmarks bar, and the 32 px
+      PNG behind it is only for browsers that cannot read SVG icons. The
+      manifest is what makes "Add to Home Screen" use the camera mark instead
+      of a screenshot of the page.
+    -->
+    <link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="%sveltekit.assets%/favicon.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="%sveltekit.assets%/apple-touch-icon.png" />
+    <link rel="manifest" href="%sveltekit.assets%/manifest.webmanifest" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="camera-viewer" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />

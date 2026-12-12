@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Camera viewer">
+  <title>Camera viewer</title>
+  <!--
+    The same mark scripts/icons.py rasterises: a Brio-shaped body on the page's
+    own slate background, in the cyan the page uses for "go". Keep the numbers
+    here and in MARK in sync — the SVG is what modern browsers use, so a drift
+    would show up only in the tab.
+  -->
+  <rect x="0.5" y="0.5" width="63" height="63" rx="14" fill="#0b1220" stroke="#1e293b" stroke-width="0.65" />
+  <rect x="18.56" y="13.76" width="15.36" height="9.28" rx="3.2" fill="#22d3ee" />
+  <rect x="8.96" y="21.12" width="46.08" height="30.08" rx="6.4" fill="#22d3ee" />
+  <circle cx="32" cy="36.48" r="11.84" fill="#0b1220" />
+  <circle cx="32" cy="36.48" r="5.76" fill="#22d3ee" />
+</svg>
