@@ -40,7 +40,11 @@ services:
       # this line the container is owned by the nightly 03:00 instance instead
       # of the 60s poller. See infra/ryzen/watchtower-scope-semantics.md.
       - "com.centurylinklabs.watchtower.scope=nick"
-      - "homepage.group=Services"
+      # Homepage is a two-tier split: the "Home" group holds the user's own
+      # custom hardware (this viewer and Galactic Unicorn); everything else
+      # stays in its own topic group. "Home" is first on the board.
+      - "homepage.group=Home"
+      - "homepage.icon=mdi-cctv"
       - "homepage.name=camera-viewer"
       # href names the host a browser will use; the widget URL is fetched by
       # Homepage from the host it runs on, so it stays on localhost.
