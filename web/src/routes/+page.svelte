@@ -47,6 +47,15 @@
 
   /** @type {HTMLImageElement|null} */
   let liveImg = $state(null);
+
+  // Full screen is a property of the stage, not the whole page: the controls
+  // row rides along inside the same element so "Exit full screen" stays
+  // reachable without hunting for the browser's own escape hint.
+  let stageEl = $state(/** @type {HTMLElement|null} */ (null));
+  let isFullscreen = $state(false);
+  // jsdom has no Fullscreen API, and neither do some embedded browsers; the
+  // button is only offered when the element can actually honour it.
+  const fullscreenAvailable = $derived(typeof stageEl?.requestFullscreen === "function");
   /** @type {ReturnType<typeof setInterval>|undefined} */
   let pollTimer;
   /** @type {ReturnType<typeof setInterval>|undefined} */
@@ -192,6 +201,21 @@
     liveError = "The live stream ended. Start it again once the camera is free.";
   }
 
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (stageEl) {
+        await stageEl.requestFullscreen();
+      }
+    } catch (error) {
+      // Browsers reject the request when it is not user-initiated or the page
+      // is in an iframe without `allow="fullscreen"`; saying so beats a button
+      // that appears to do nothing.
+      showNotice(errorMessage(error, "Full screen was refused by the browser"), "error");
+    }
+  }
+
   async function snapshot() {
     if (busy) return;
     busy = "snapshot";
@@ -237,7 +261,14 @@
   onMount(() => {
     refreshAll();
     pollTimer = setInterval(refreshCamera, POLL_MS);
+    // `fullscreenchange` is the only reliable source of truth: Escape and the
+    // browser's own chrome leave full screen without ever calling our button.
+    const onFullscreenChange = () => {
+      isFullscreen = document.fullscreenElement === stageEl && stageEl !== null;
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
     return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
       clearInterval(pollTimer);
       stopLive();
       for (const url of objectUrls) URL.revokeObjectURL(url);
@@ -318,8 +349,11 @@
 
     <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <div class="flex flex-col gap-4">
-        <section class="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 shadow-lg shadow-black/20">
-          <div class="relative aspect-video w-full bg-black">
+        <section
+          bind:this={stageEl}
+          class="viewer-shell overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 shadow-lg shadow-black/20"
+        >
+          <div class="viewer-stage relative aspect-video w-full bg-black">
             {#if liveOpen}
               <img
                 bind:this={liveImg}
@@ -404,6 +438,18 @@
             >
               {busy === "viewtest" ? "Capturing…" : "Full-res test"}
             </button>
+
+            {#if fullscreenAvailable && (liveOpen || shown)}
+              <button
+                type="button"
+                onclick={toggleFullscreen}
+                aria-pressed={isFullscreen}
+                title={isFullscreen ? "Leave full screen (Escape also works)" : "Fill the screen with the camera image"}
+                class="rounded-lg border border-slate-700 bg-slate-800/60 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800"
+              >
+                {isFullscreen ? "Exit full screen" : "Full screen"}
+              </button>
+            {/if}
 
             <span class="ml-auto text-xs text-slate-400">
               {formatResolution(ustreamer)} · {camera?.live_viewers ?? 0} viewer{(camera?.live_viewers ?? 0) === 1

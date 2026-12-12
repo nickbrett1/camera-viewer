@@ -17,3 +17,24 @@ body {
   background-color: #020617;
   color: #e2e8f0;
 }
+
+/*
+ * Full screen. The stage goes edge to edge on black, the aspect-ratio box is
+ * released so the image can use the whole viewport height, and the controls
+ * row keeps its place at the bottom rather than being scaled away.
+ */
+.viewer-shell:fullscreen {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  border: 0;
+  background-color: #000;
+}
+
+.viewer-shell:fullscreen .viewer-stage {
+  flex: 1 1 auto;
+  aspect-ratio: auto;
+  min-height: 0;
+}

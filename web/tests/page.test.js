@@ -243,6 +243,76 @@ describe("camera viewer page", () => {
     expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
   });
 
+  /*
+   * jsdom implements no Fullscreen API at all, so the page is deliberately
+   * tested twice: with a stand-in that behaves like a browser, and without one
+   * to prove the button is not offered where it cannot work.
+   */
+  function installFullscreen() {
+    let current = null;
+    const requested = [];
+    Element.prototype.requestFullscreen = vi.fn(function () {
+      current = this;
+      requested.push(this);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    document.exitFullscreen = vi.fn(() => {
+      current = null;
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => current,
+    });
+    return {
+      requested,
+      restore() {
+        delete Element.prototype.requestFullscreen;
+        delete document.exitFullscreen;
+        delete document.fullscreenElement;
+      },
+    };
+  }
+
+  it("expands the stage to full screen and gives it back", async () => {
+    const fullscreen = installFullscreen();
+    try {
+      render(Page);
+      await screen.findByText("Online");
+
+      const enter = await screen.findByRole("button", { name: "Full screen" });
+      expect(enter).toHaveAttribute("aria-pressed", "false");
+
+      await fireEvent.click(enter);
+
+      // The element asked for full screen is the stage section, not the page:
+      // the controls row has to travel with the picture.
+      expect(fullscreen.requested).toHaveLength(1);
+      expect(fullscreen.requested[0].classList.contains("viewer-shell")).toBe(true);
+      expect(fullscreen.requested[0].querySelector(".viewer-stage")).not.toBeNull();
+
+      const exit = await screen.findByRole("button", { name: "Exit full screen" });
+      expect(exit).toHaveAttribute("aria-pressed", "true");
+
+      await fireEvent.click(exit);
+      expect(document.exitFullscreen).toHaveBeenCalled();
+      expect(await screen.findByRole("button", { name: "Full screen" })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    } finally {
+      fullscreen.restore();
+    }
+  });
+
+  it("hides the full-screen button when the browser cannot do it", async () => {
+    render(Page);
+    await screen.findByText("Online");
+    expect(screen.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+  });
+
   it("opens a stored frame in a dialog and closes on Escape", async () => {
     render(Page);
     await screen.findByText("Online");
