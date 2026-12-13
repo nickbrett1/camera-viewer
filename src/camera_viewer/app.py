@@ -35,15 +35,41 @@ class LiveGate:
 
     def __init__(self) -> None:
         self._count = 0
+        # token -> the event that ends one particular stream. The page sends
+        # its token with each stream and can then say "stop that one" - which
+        # is the only release that works when the browser refuses to abort an
+        # MJPEG request by itself (Safari never does; Chrome does not when the
+        # element is detached).
+        self._stops: dict[str, asyncio.Event] = {}
         self._lock = asyncio.Lock()
 
-    async def enter(self) -> None:
+    async def enter(self, token: str = "") -> asyncio.Event:
+        """Count a viewer and return the event that ends it."""
+        stop = asyncio.Event()
         async with self._lock:
             self._count += 1
+            if token:
+                self._stops[token] = stop
+        return stop
 
-    async def leave(self) -> None:
+    async def leave(self, token: str = "") -> None:
         async with self._lock:
             self._count = max(0, self._count - 1)
+            if token:
+                self._stops.pop(token, None)
+
+    async def stop(self, token: str) -> bool:
+        """Ask one stream to end. False when that token is not open.
+
+        The body notices on its next chunk and closes itself, so the count is
+        released by the same `finally` as a browser disconnect would.
+        """
+        async with self._lock:
+            stop = self._stops.get(token)
+        if stop is None:
+            return False
+        stop.set()
+        return True
 
     @property
     def count(self) -> int:
@@ -171,19 +197,24 @@ def create_app(
         healthy (so a dead tiny is a 503, not a broken 200) and once to read
         from. One open, one release of the gate.
         """
-        await gate.enter()
+        token = request.query_params.get("t", "")
+        stop = await gate.enter(token)
         stack = AsyncExitStack()
         try:
             content_type, chunks = await stack.enter_async_context(tiny.open_stream())
         except TinyUnavailable as exc:
             await stack.aclose()
-            await gate.leave()
+            await gate.leave(token)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         async def body() -> AsyncIterator[bytes]:
             try:
                 async for chunk in chunks():
-                    if await request.is_disconnected():
+                    # `stop` is the page's own release (see /api/live/close):
+                    # it is the only signal that arrives when the browser -
+                    # Safari always, Chrome sometimes - keeps the request
+                    # alive after the <img> is gone.
+                    if stop.is_set() or await request.is_disconnected():
                         break
                     yield chunk
             except TinyUnavailable:
@@ -193,13 +224,25 @@ def create_app(
                 # error into a multipart stream that is not ours to format.
                 pass
             finally:
-                await gate.leave()
+                await gate.leave(token)
                 await stack.aclose()
 
         # tiny owns the boundary; matching it keeps the parts parseable even if
         # it ever changes (ustreamer's default is --frame today).
         media_type = content_type or "multipart/x-mixed-replace; boundary=--frame"
         return StreamingResponse(body(), media_type=media_type)
+
+    @app.post("/api/live/close")
+    async def close_live(t: str = "") -> JSONResponse:
+        """End one live stream by its token.
+
+        The page's Stop is not a reliable disconnect: Safari never aborts an
+        open `multipart/x-mixed-replace` request, and Chrome keeps reading one
+        into a detached <img>. Without this the gate stays raised and every
+        capture answers 409 until the container restarts.
+        """
+        stopped = await gate.stop(t) if t else False
+        return JSONResponse({"stopped": stopped, "live_viewers": gate.count})
 
     @app.post("/api/viewtest")
     async def viewtest() -> JSONResponse:

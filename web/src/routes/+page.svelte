@@ -1,6 +1,6 @@
 <script>
   import { onMount } from "svelte";
-  import { getCamera, getFrames, liveStreamUrl, runViewTest, takeSnapshot } from "$lib/api.js";
+  import { closeLive, getCamera, getFrames, liveStreamUrl, runViewTest, takeSnapshot } from "$lib/api.js";
   import {
     errorMessage,
     formatBytes,
@@ -11,6 +11,13 @@
     humanizeKey,
     ustreamerSource,
   } from "$lib/format.js";
+
+  // What this bundle is. Baked in at build time (see Dockerfile), because the
+  // first question after "it still does that" is whether the page in the tab
+  // is the build that was deployed - and a cached bundle answers that question
+  // convincingly and wrongly.
+  const BUILD_REVISION = import.meta.env.VITE_BUILD_REVISION ?? "dev";
+  const BUILD_TIME = import.meta.env.VITE_BUILD_TIME ?? "";
 
   // Nothing on this page is refreshed by hand any more: the status line polls,
   // because the case that matters is the camera dropping out while the page is
@@ -196,17 +203,19 @@
   }
 
   function stopLive() {
-    // The abort has to happen *before* the state change: clearing
-    // `liveState` tears the <img> down, and an element that is already gone
-    // cannot be told to stop loading. Chrome keeps reading a
-    // multipart/x-mixed-replace request into a detached element, so without
-    // this the server never sees a disconnect, the live gate is never
-    // released, and every capture answers 409 until the container restarts.
+    // Two releases, because the browser cannot be trusted with either.
+    // Clearing the src is the local abort, and it works in Chrome only while
+    // the element is still attached. The POST is the one that matters when it
+    // does not: Safari never aborts an open multipart request, and a detached
+    // <img> cannot be aborted anywhere. The server ends that stream on its
+    // token, which releases the live gate and frees the camera.
     const stream = liveImg;
+    const token = streamToken;
     if (stream) {
       stream.src = "";
     }
     liveImg = null;
+    if (token) closeLive(token).catch(() => {});
     // The src clear fires `error` on the element; it is our own doing, not a
     // stream failure, so it must not turn into a banner.
     ignoringStreamError = true;
@@ -701,6 +710,10 @@
         {/if}
       </aside>
     </div>
+
+    <footer class="pb-2 text-center text-[11px] text-slate-600">
+      build {BUILD_REVISION.slice(0, 7)}{#if BUILD_TIME}<span class="text-slate-700"> · {BUILD_TIME}</span>{/if}
+    </footer>
   </div>
 </div>
 

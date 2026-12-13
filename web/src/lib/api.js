@@ -103,3 +103,19 @@ export async function runViewTest() {
 export function liveStreamUrl(token) {
   return `/api/live?t=${encodeURIComponent(token)}`;
 }
+
+/**
+ * Ask the server to end one live stream.
+ *
+ * Clearing the <img>'s src is not enough on its own: Safari never aborts an
+ * open multipart request, and Chrome keeps reading one into a detached
+ * element, so the server would hold the camera (and refuse stills) until it
+ * was restarted. `keepalive` lets this survive the page going away.
+ * @param {string} token
+ */
+export async function closeLive(token) {
+  await fetch(`/api/live/close?t=${encodeURIComponent(token)}`, {
+    method: "POST",
+    keepalive: true,
+  });
+}

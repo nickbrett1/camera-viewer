@@ -215,5 +215,7 @@ steps:
         docker buildx build --builder "$$BUILDX_BUILDER_NAME" --platform linux/amd64 \
           --cache-from type=registry,ref=$$CACHE_REF \
           --cache-to type=registry,ref=$$CACHE_REF,mode=max \
+          --build-arg VITE_BUILD_REVISION="$$BUILDKITE_COMMIT" \
+          --build-arg VITE_BUILD_TIME="$$(date -u +%Y-%m-%dT%H:%MZ)" \
           --label org.opencontainers.image.revision=$$BUILDKITE_COMMIT \
           -t $$IMAGE:$$BUILDKITE_COMMIT -t $$IMAGE:latest --push .

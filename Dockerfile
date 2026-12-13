@@ -12,6 +12,14 @@
 # (see web/README.md).
 FROM node:22-bookworm AS frontend
 WORKDIR /app
+# What this bundle is, baked into the page's footer. The first question after
+# "it still does that" is whether the tab is running the deployed build; a
+# cached bundle answers convincingly and wrongly. Buildkite passes these from
+# the build's own commit, and an unset value falls back to "dev".
+ARG VITE_BUILD_REVISION=dev
+ARG VITE_BUILD_TIME=unknown
+ENV VITE_BUILD_REVISION=$VITE_BUILD_REVISION \
+    VITE_BUILD_TIME=$VITE_BUILD_TIME
 COPY web/package.json web/package-lock.json* web/.npmrc* ./
 RUN PINNED_NPM="$(node -p "try{require('./package.json').packageManager}catch(e){''}" 2>/dev/null || true)" \
     && if [ -n "$PINNED_NPM" ] && [ "$(npm --version)" != "${PINNED_NPM#npm@}" ]; then \

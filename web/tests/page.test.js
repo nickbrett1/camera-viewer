@@ -94,6 +94,8 @@ beforeEach(() => {
   routes = new Map();
   respond("GET", "/api/camera", () => json(cameraOnline));
   respond("GET", "/api/frames", () => json(framesBody));
+  // Stopping the live view releases it on the server by token (see the gate).
+  respond("POST", "/api/live/close", () => json({ stopped: true, live_viewers: 0 }));
   globalThis.fetch = vi.fn(async (input, init) => {
     const url = String(typeof input === "string" ? input : input.url);
     const key = `${init?.method ?? "GET"} ${url.split("?")[0]}`;
@@ -114,6 +116,14 @@ describe("camera viewer page", () => {
     expect(screen.getByRole("heading", { name: "Camera viewer" })).toBeInTheDocument();
     expect(screen.queryByText("Welcome to SvelteKit")).not.toBeInTheDocument();
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+  });
+
+  it("shows which build the page is", async () => {
+    render(Page);
+    await screen.findByText("Online");
+    // Baked in at build time; "dev" when the bundle was built without one, as
+    // in tests. This is the line that answers "did the deploy reach my tab?".
+    expect(screen.getByText(/^build dev$/)).toBeInTheDocument();
   });
 
   it("reports the camera as online and shows its resolution", async () => {
@@ -239,6 +249,14 @@ describe("camera viewer page", () => {
     // ...and that clear is our own doing, not a stream failure to report.
     expect(screen.queryByText(/live stream ended/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/a live view is open/i)).not.toBeInTheDocument();
+
+    // The browser is not trusted to close the request, so Stop also tells the
+    // server which stream to end - that is what releases the camera.
+    const closeCall = globalThis.fetch.mock.calls.find(
+      ([input]) => String(input).startsWith("/api/live/close"),
+    );
+    expect(closeCall).toBeDefined();
+    expect(String(closeCall[0])).toMatch(/^\/api\/live\/close\?t=/);
   });
 
   it("separates what the camera is doing from what the box is doing", async () => {
