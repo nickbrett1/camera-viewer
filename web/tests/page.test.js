@@ -234,17 +234,34 @@ describe("camera viewer page", () => {
     expect(screen.getByText("Streamer restarts")).toBeInTheDocument();
     expect(screen.getByText("Streamer up for")).toBeInTheDocument();
 
-    // The box card answers "what is it like on the sill?" and says so.
-    expect(screen.getByText("The box on the sill")).toBeInTheDocument();
+    // The box numbers are collapsed to one word: a raw 41 °C with no baseline
+    // is a question, not an answer, and the values only help when diagnosing.
+    const box = screen.getByText("The box on the sill").closest("details");
+    expect(box).not.toBeNull();
+    expect(box.open).toBe(false);
+    expect(screen.getByText("normal")).toBeInTheDocument();
     expect(screen.getByText("42.0 °C")).toBeInTheDocument();
     expect(screen.getByText("0.03")).toBeInTheDocument();
     expect(screen.getByText("211.9 GB")).toBeInTheDocument();
-    expect(screen.getByText(/Context, not alarms/)).toBeInTheDocument();
+    expect(screen.getByText(/Diagnostics, not alarms/)).toBeInTheDocument();
 
     // `nic` is the container's veth, not the USB adapter the camera shares a
     // controller with, so it must not be shown at all.
     expect(screen.queryByText("eth0")).not.toBeInTheDocument();
     expect(screen.queryByText("10000")).not.toBeInTheDocument();
+  });
+
+  it("opens the box panel by itself when a number crosses its threshold", async () => {
+    respond("GET", "/api/camera", () =>
+      json({ ...cameraOnline, tiny: { ...cameraOnline.tiny, cpu_temp_c: 81.5 } }),
+    );
+    render(Page);
+    await screen.findByText("Online");
+
+    const box = screen.getByText("The box on the sill").closest("details");
+    expect(box.open).toBe(true);
+    expect(screen.getByText("needs a look")).toBeInTheDocument();
+    expect(screen.getByText("81.5 °C")).toBeInTheDocument();
   });
 
   it("calls a half-working camera degraded, not offline", async () => {

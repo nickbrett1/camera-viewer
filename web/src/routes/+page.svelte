@@ -80,6 +80,7 @@
   // sits on looks like while it does it.
   const cameraFacts = $derived(cameraHealth(camera?.tiny));
   const boxFacts = $derived(boxHealth(camera?.tiny));
+  const boxWarn = $derived(boxFacts.some((item) => item.warn));
   // ustreamer's /state nests the useful part under `result.source`; unwrapping
   // it once here keeps the status strip from reading "—" for a resolution the
   // camera is plainly reporting.
@@ -562,10 +563,38 @@
           </dl>
         </section>
 
+        <!-- Collapsed on purpose. Three raw numbers with no baseline are a
+             question, not an answer ("is 41 °C bad?"), and none of them change
+             what you would do while the picture is fine. They are diagnostic:
+             worth reading when something has already gone wrong, which is what
+             the one-word verdict and the disclosure are for. A value crossing
+             its threshold opens the panel on its own so it cannot hide. -->
         {#if boxFacts.length > 0}
-          <section class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-            <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-400">The box on the sill</h2>
-            <dl class="mt-3 space-y-2 text-sm">
+          <details
+            class="group rounded-2xl border border-slate-800 bg-slate-900/60"
+            open={boxWarn}
+          >
+            <summary
+              class="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden"
+            >
+              <span class="text-xs font-semibold uppercase tracking-wide text-slate-400">The box on the sill</span>
+              <span class="flex items-center gap-1.5">
+                <span class="text-xs {boxWarn ? 'font-semibold text-amber-300' : 'text-slate-400'}">
+                  {boxWarn ? "needs a look" : "normal"}
+                </span>
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  aria-hidden="true"
+                  class="size-3.5 text-slate-500 transition group-open:rotate-90"
+                >
+                  <path d="m9 6 6 6-6 6" />
+                </svg>
+              </span>
+            </summary>
+            <dl class="space-y-2 border-t border-slate-800 px-4 py-3 text-sm">
               {#each boxFacts as item (item.key)}
                 <div class="flex items-baseline justify-between gap-3">
                   <dt class="text-slate-400">{item.label}</dt>
@@ -575,11 +604,11 @@
                 </div>
               {/each}
             </dl>
-            <p class="mt-3 text-[11px] leading-snug text-slate-500">
-              Context, not alarms: none of these stop the picture today. They matter when something else has already
-              gone wrong.
+            <p class="px-4 pb-3 text-[11px] leading-snug text-slate-500">
+              Diagnostics, not alarms: none of these stop the picture. They are the first thing to read when something
+              else has gone wrong.
             </p>
-          </section>
+          </details>
         {/if}
 
         {#if problems.length > 0}
