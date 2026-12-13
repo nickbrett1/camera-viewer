@@ -227,6 +227,33 @@ describe("camera viewer page", () => {
     expect(screen.getByText("capture 15 fps")).toBeInTheDocument();
   });
 
+  it("starts reporting the send rate once the stream has settled", async () => {
+    respond("GET", "/api/camera", () =>
+      json({
+        ...cameraOnline,
+        live_viewers: 1,
+        ustreamer: {
+          ...cameraOnline.ustreamer,
+          result: {
+            ...cameraOnline.ustreamer.result,
+            stream: { clients: 1, clients_stat: { a: { fps: 14 } } },
+          },
+        },
+      }),
+    );
+    vi.useFakeTimers();
+    try {
+      render(Page);
+      await vi.advanceTimersByTimeAsync(0);
+      await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+      // The probe fires at 200 ms, then the settle timer at nine seconds.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await screen.findByText("stream 14 fps")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("warns when the camera delivers fewer frames than ustreamer asked for", async () => {
     respond("GET", "/api/camera", () =>
       json({

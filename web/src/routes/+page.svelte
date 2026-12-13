@@ -90,9 +90,13 @@
   // One automatic retry per failure, not per second: the budget resets when a
   // stream is seen to be live again. Plain `let`: nothing renders from it.
   let streamRetryUsed = false;
-  // When this stream was seen painting, for the settle above. 0 means no
-  // stream, which is also why a stale timestamp can never leak across opens.
-  let liveSince = $state(0);
+  // True once the open stream is old enough for ustreamer's average to mean
+  // something. A plain flag flipped by a timer rather than a derived over
+  // `Date.now()`: a derived caches on its tracked inputs, and the clock is not
+  // one, so it would never recompute on its own.
+  let streamSettled = $state(false);
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
+  let settleTimer;
   /** @type {ReturnType<typeof setTimeout>|undefined} */
   let retryTimer;
 
@@ -153,11 +157,6 @@
   // Asked for, achieved, and actually sent - three numbers that fail for three
   // different reasons, which is why the strip shows them apart.
   const rates = $derived(frameRates(camera));
-  // Recomputed whenever the camera is re-read, which while watching is every
-  // few seconds - so the settle expires on the tick it should.
-  const streamSettled = $derived(
-    liveState === "live" && liveSince > 0 && Date.now() - liveSince >= STREAM_RATE_SETTLE_MS,
-  );
   // What the camera says it is running at. "custom" is a real answer - a
   // ustreamer started by hand at some other size must not light up HD or 4K -
   // and "" means the side query did not answer at all.
@@ -276,7 +275,10 @@
         // Frames are arriving: a later failure is a new event, not the same
         // one still going wrong.
         streamRetryUsed = false;
-        liveSince = Date.now();
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => {
+          streamSettled = true;
+        }, STREAM_RATE_SETTLE_MS);
         clearInterval(probeTimer);
         // The last camera read predates this stream, so its viewer count and
         // its client frame rate describe a moment when nobody was watching.
@@ -295,7 +297,8 @@
   }
 
   function stopLive() {
-    liveSince = 0;
+    clearTimeout(settleTimer);
+    streamSettled = false;
     // Two releases, because the browser cannot be trusted with either.
     // Clearing the src is the local abort, and it works in Chrome only while
     // the element is still attached. The POST is the one that matters when it
