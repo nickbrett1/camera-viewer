@@ -339,7 +339,18 @@
       isFullscreen = document.fullscreenElement === stageEl && stageEl !== null;
     };
     document.addEventListener("fullscreenchange", onFullscreenChange);
+    // The gallery is the one panel that does not poll: a still taken in this
+    // tab appends itself, but one taken in another tab, by curl, or by the
+    // view test on tiny would otherwise be invisible until a manual reload.
+    // Coming back to the tab is the moment you would have pressed Reload, so
+    // that is when it refreshes - and the same handler retries a gallery that
+    // failed to load on mount.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshFrames();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
+      document.removeEventListener("visibilitychange", onVisible);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       clearInterval(pollTimer);
       stopLive();
@@ -554,13 +565,7 @@
         <section class="rounded-2xl border border-slate-800 bg-slate-900/60">
           <div class="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
             <h2 class="text-sm font-semibold tracking-tight">Stored frames</h2>
-            <button
-              type="button"
-              onclick={refreshFrames}
-              class="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 transition hover:bg-slate-800"
-            >
-              Reload
-            </button>
+            <span class="text-xs text-slate-500">{frames.length} stored</span>
           </div>
 
           {#if framesError}

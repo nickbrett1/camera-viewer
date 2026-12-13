@@ -177,6 +177,29 @@ describe("camera viewer page", () => {
     expect(snapshotCall?.[0]).toBe("/api/snapshot");
   });
 
+  it("refreshes the stored frames when the tab comes back into view", async () => {
+    // The gallery is the one panel that does not poll, and its Reload button
+    // was removed: a still taken in another tab, or by curl, has to arrive on
+    // its own. Coming back to the tab is that moment.
+    let body = { frames: [] };
+    respond("GET", "/api/frames", () => json(body));
+    render(Page);
+    await screen.findByText("Online");
+    expect(screen.getByText(/Nothing stored yet/i)).toBeInTheDocument();
+    expect(screen.getByText("0 stored")).toBeInTheDocument();
+
+    body = framesBody;
+    await fireEvent(document, new Event("visibilitychange"));
+
+    expect(await screen.findByAltText(/Stored frame from/)).toHaveAttribute(
+      "src",
+      "/api/frames/2026/01/02/a-view.jpg",
+    );
+    expect(screen.getByText("1 stored")).toBeInTheDocument();
+    // No button to press: the panel header is a count, not a control.
+    expect(screen.queryByRole("button", { name: /reload/i })).not.toBeInTheDocument();
+  });
+
   it("surfaces a refused still instead of failing silently", async () => {
     respond("POST", "/api/snapshot", () =>
       json({ detail: "a live view is open; stop it before taking a still" }, 409),
