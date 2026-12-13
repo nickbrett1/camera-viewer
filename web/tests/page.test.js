@@ -90,8 +90,20 @@ function respond(method, path, handler) {
   routes.set(`${method} ${path}`, handler);
 }
 
+/*
+ * jsdom reports `visibilityState` as "visible" and will not change it, so the
+ * phone case has to be simulated: define it, dispatch `visibilitychange`, and
+ * the page cannot tell the difference.
+ */
+function setVisibility(state) {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+}
 beforeEach(() => {
   routes = new Map();
+  // Live view starts itself on load unless `?live=0`. The idle-state tests are
+  // about the page *before* anyone watches, so they opt out; the autostart
+  // tests set the url back to "/" and assert the stream opens.
+  window.history.replaceState({}, "", "/?live=0");
   respond("GET", "/api/camera", () => json(cameraOnline));
   respond("GET", "/api/frames", () => json(framesBody));
   // Stopping the live view releases it on the server by token (see the gate).
@@ -108,6 +120,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  // Whatever a test simulated, the next one starts from a visible document.
+  setVisibility("visible");
 });
 
 describe("camera viewer page", () => {
@@ -248,8 +262,10 @@ describe("camera viewer page", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
     const live = screen.getByAltText("Live camera view");
     expect(live.getAttribute("src")).toMatch(/^\/api\/live\?t=/);
-    // Stills are refused while the stream holds the device.
-    expect(screen.getByRole("button", { name: "Take still" })).toBeDisabled();
+    // The still button stays live: with the stream on by default it cannot be
+    // dead on arrival, so pressing it stops the stream and waits for the
+    // release instead (see "takes a still out of a running live view").
+    expect(screen.getByRole("button", { name: "Take still" })).toBeEnabled();
 
     await fireEvent.click(screen.getByRole("button", { name: "Stop live view" }));
     expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
@@ -280,6 +296,114 @@ describe("camera viewer page", () => {
     );
     expect(closeCall).toBeDefined();
     expect(String(closeCall[0])).toMatch(/^\/api\/live\/close\?t=/);
+  });
+
+  it("opens the live stream on load without being asked", async () => {
+    // The default: opening the page is the moment you want to see the road.
+    window.history.replaceState({}, "", "/");
+    render(Page);
+    const live = await screen.findByAltText("Live camera view");
+    expect(live.getAttribute("src")).toMatch(/^\/api\/live\?t=/);
+    expect(screen.getByRole("button", { name: "Stop live view" })).toBeInTheDocument();
+  });
+
+  it("stays idle when the page is asked to", async () => {
+    // beforeEach left ?live=0 in the url: no stream, no viewer counted.
+    render(Page);
+    await screen.findByText("Online");
+    expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start live view" })).toBeInTheDocument();
+  });
+
+  it("does not autostart a stream it knows cannot work", async () => {
+    // Autostart must wait for the first camera read, and give up quietly when
+    // ustreamer is the thing that is missing: an error banner on load is not
+    // the welcome this page should give.
+    window.history.replaceState({}, "", "/");
+    respond("GET", "/api/camera", () => json(cameraOffline));
+    render(Page);
+    await screen.findByText("Offline");
+    expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
+    expect(screen.queryByText(/no live stream to open/i)).not.toBeInTheDocument();
+  });
+
+  it("reopens the stream when the tab comes back from the background", async () => {
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+    const first = screen.getByAltText("Live camera view");
+    const firstSrc = first.getAttribute("src");
+
+    // A phone suspends the request when the app goes away, and an MJPEG stream
+    // cannot be resumed: the element keeps a dead connection and paints a
+    // broken-image icon on return. So hiding the tab stops it deliberately...
+    setVisibility("hidden");
+    await fireEvent(document, new Event("visibilitychange"));
+    expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
+    expect(
+      globalThis.fetch.mock.calls.some(([input]) => String(input).startsWith("/api/live/close")),
+    ).toBe(true);
+
+    // ...and coming back opens a fresh one, with a token of its own.
+    setVisibility("visible");
+    await fireEvent(document, new Event("visibilitychange"));
+    const second = await screen.findByAltText("Live camera view");
+    expect(second.getAttribute("src")).toMatch(/^\/api\/live\?t=/);
+    expect(second.getAttribute("src")).not.toBe(firstSrc);
+    expect(screen.queryByText(/live stream ended/i)).not.toBeInTheDocument();
+  });
+
+  it("leaves a stream the reader had already stopped alone", async () => {
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Stop live view" }));
+    const closesAfterStop = globalThis.fetch.mock.calls.filter(([input]) =>
+      String(input).startsWith("/api/live/close"),
+    ).length;
+
+    setVisibility("hidden");
+    await fireEvent(document, new Event("visibilitychange"));
+    setVisibility("visible");
+    await fireEvent(document, new Event("visibilitychange"));
+
+    // Nothing was watching, so nothing came back - and no second close.
+    expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
+    expect(
+      globalThis.fetch.mock.calls.filter(([input]) => String(input).startsWith("/api/live/close")),
+    ).toHaveLength(closesAfterStop);
+  });
+
+  it("takes a still out of a running live view", async () => {
+    const jpeg = new Blob(["jpeg"], { type: "image/jpeg" });
+    respond("POST", "/api/snapshot", () => ({
+      ok: true,
+      status: 200,
+      statusText: "",
+      headers: { get: (name) => (name.toLowerCase() === "x-frame-id" ? "43" : null) },
+      json: async () => ({}),
+      blob: async () => jpeg,
+    }));
+    globalThis.URL.createObjectURL = vi.fn(() => "blob:still-43");
+    globalThis.URL.revokeObjectURL = vi.fn();
+
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+    expect(screen.getByAltText("Live camera view")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Take still" }));
+
+    expect(await screen.findByText("Still captured and stored.")).toBeInTheDocument();
+    expect(screen.getByText("Frame #43")).toBeInTheDocument();
+    // The stream goes first, so the capture is not refused by the very gate
+    // it just lowered.
+    const urls = globalThis.fetch.mock.calls.map(([input]) => String(input));
+    const closeAt = urls.findIndex((url) => url.startsWith("/api/live/close"));
+    const stillAt = urls.indexOf("/api/snapshot");
+    expect(closeAt).toBeGreaterThanOrEqual(0);
+    expect(stillAt).toBeGreaterThan(closeAt);
+    expect(screen.queryByText(/a live view is open/i)).not.toBeInTheDocument();
   });
 
   it("separates what the camera is doing from what the box is doing", async () => {

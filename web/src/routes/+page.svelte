@@ -29,6 +29,15 @@
   // spinning forever.
   const STREAM_GRACE_MS = 12_000;
   const GALLERY_LIMIT = 24;
+  // Live view is the default: opening the page is the moment you want to see
+  // the road, and an MJPEG stream costs one connection and no decode.
+  // `?live=0` is the opt-out - reach for it to open the page idle, and the
+  // tests use it because every idle-state assertion would otherwise race a
+  // stream that is starting itself.
+  //
+  // Read at mount rather than at import: this page is prerendered at build
+  // time, where `window` does not exist yet.
+  let autostartLive = true;
 
   /** @type {any} */
   let camera = $state(null);
@@ -48,6 +57,17 @@
   // from clearing its src is not reported as a stream failure. Plain `let`:
   // nothing renders from it.
   let ignoringStreamError = false;
+  // Set while the tab is hidden with a stream deliberately stopped, so coming
+  // back reopens it. Plain `let`: nothing renders from it.
+  let resumeLiveOnVisible = false;
+  // The autostart runs once, and only once the first camera read says
+  // ustreamer is up. Plain `let`: it is a latch, not state.
+  let autoLiveAttempted = false;
+  // Tokens identify one stream to the server, so they must never repeat: a
+  // restart in the same millisecond would otherwise inherit the old token, and
+  // closing the old stream would end the new one. A counter makes that
+  // impossible rather than unlikely.
+  let tokenSeq = 0;
 
   /** @type {{kind: string, url: string, label: string, detail: string}} */
   let viewer = $state({ kind: "none", url: "", label: "", detail: "" });
@@ -155,6 +175,13 @@
     try {
       camera = await getCamera();
       cameraError = "";
+      // Live view opens itself, once, on the first read that says ustreamer is
+      // actually up - not at mount, where `camera` is still null and startLive()
+      // would refuse and greet the reader with an error banner.
+      if (autostartLive && !autoLiveAttempted && ustreamerUp && !liveOpen) {
+        autoLiveAttempted = true;
+        startLive();
+      }
     } catch (error) {
       camera = null;
       cameraError = errorMessage(error, "Could not reach the server");
@@ -183,7 +210,7 @@
     stopLive();
     ignoringStreamError = false;
     liveError = "";
-    streamToken = String(Date.now());
+    streamToken = `${Date.now().toString(36)}-${++tokenSeq}`;
     liveState = "connecting";
 
     probeTimer = setInterval(() => {
@@ -215,7 +242,10 @@
       stream.src = "";
     }
     liveImg = null;
-    if (token) closeLive(token).catch(() => {});
+    // The returned promise settles when the *server* has released the stream,
+    // not just this element: /api/live/close waits for the body's finally, so
+    // an awaiting caller can take a still without racing the gate.
+    const closed = token ? closeLive(token).catch(() => {}) : Promise.resolve();
     // The src clear fires `error` on the element; it is our own doing, not a
     // stream failure, so it must not turn into a banner.
     ignoringStreamError = true;
@@ -230,6 +260,7 @@
     // A viewport-sized overlay with nothing in it is a blank screen; leaving
     // live view leaves full screen with it.
     if (pseudoFullscreen) setPseudoFullscreen(false);
+    return closed;
   }
 
   function onStreamError() {
@@ -289,6 +320,11 @@
     if (busy) return;
     busy = "snapshot";
     try {
+      // With live view on by default, this cannot be a button that refuses:
+      // ustreamer holds the device while anyone is watching, so the honest
+      // move is to stop watching. `stopLive` resolves once the server has
+      // released its gate, which is what makes the capture legal.
+      if (liveOpen) await stopLive();
       const { blob, frameId } = await takeSnapshot();
       const url = URL.createObjectURL(blob);
       objectUrls.push(url);
@@ -311,6 +347,9 @@
     if (busy) return;
     busy = "viewtest";
     try {
+      // tiny stops ustreamer for the 4K shot, so a live view must go first -
+      // same reasoning as the still, and the same wait for the release.
+      if (liveOpen) await stopLive();
       const data = await runViewTest();
       viewer = {
         kind: "viewtest",
@@ -328,6 +367,9 @@
   }
 
   onMount(() => {
+    // `?live=0` opens the page idle. Read here, not at import: prerendering
+    // runs this module where there is no `window`.
+    autostartLive = new URLSearchParams(window.location.search).get("live") !== "0";
     // Two independent reads on load: the status line first, so a slow or dead
     // tiny cannot hold the stored gallery hostage behind it.
     refreshCamera();
@@ -345,8 +387,26 @@
     // Coming back to the tab is the moment you would have pressed Reload, so
     // that is when it refreshes - and the same handler retries a gallery that
     // failed to load on mount.
+    //
+    // The same event carries the phone fix. A backgrounded tab has its request
+    // suspended, and an MJPEG stream cannot be resumed: the element keeps a
+    // dead connection and paints a broken-image icon when you come back. So
+    // going hidden stops the stream *deliberately* - which also releases the
+    // gate on the server, instead of counting a viewer nobody is watching -
+    // and coming back opens a fresh one.
     const onVisible = () => {
-      if (document.visibilityState === "visible") refreshFrames();
+      if (document.visibilityState === "hidden") {
+        if (liveOpen) {
+          resumeLiveOnVisible = true;
+          stopLive();
+        }
+        return;
+      }
+      if (resumeLiveOnVisible) {
+        resumeLiveOnVisible = false;
+        startLive();
+      }
+      refreshFrames();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -535,8 +595,8 @@
             <button
               type="button"
               onclick={snapshot}
-              disabled={liveOpen || busy !== ""}
-              title={liveOpen ? "Stop the live view first: ustreamer holds the device" : "Take and store one still"}
+              disabled={busy !== ""}
+              title="Stops the live view, then stores one still"
               class="rounded-lg border border-slate-700 bg-slate-800/60 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {busy === "snapshot" ? "Taking still…" : "Take still"}
@@ -545,10 +605,8 @@
             <button
               type="button"
               onclick={viewTest}
-              disabled={liveOpen || busy !== ""}
-              title={liveOpen
-                ? "Stop the live view first: the view test stops ustreamer"
-                : "One-shot full-resolution capture (stops ustreamer briefly)"}
+              disabled={busy !== ""}
+              title="One-shot full-resolution capture: stops the live view and ustreamer briefly"
               class="rounded-lg border border-slate-700 bg-slate-800/60 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {busy === "viewtest" ? "Capturing…" : "Full-res test"}

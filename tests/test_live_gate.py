@@ -37,15 +37,61 @@ def test_stopping_one_token_ends_only_that_stream():
         second = await gate.enter("tab-2")
         assert gate.count == 2
 
+        async def consume(stop: asyncio.Event, token: str) -> None:
+            # The stream body: watch for the ask, then release in its `finally`.
+            await stop.wait()
+            await gate.leave(token)
+
+        consumer = asyncio.create_task(consume(first, "tab-1"))
         assert await gate.stop("tab-1") is True
         assert first.is_set() is True
         # Two tabs must not close each other's stream.
         assert second.is_set() is False
-
-        await gate.leave("tab-1")
+        # Returns only once the release has happened, and only that one.
         assert gate.count == 1
+
+        await consumer
         await gate.leave("tab-2")
         assert gate.count == 0
+
+    asyncio.run(scenario())
+
+
+def test_stop_waits_for_the_stream_to_finish():
+    """Setting `stop` only makes the body notice on its next chunk.
+
+    The page takes a still immediately after asking for the stop, so a close
+    that returned before the count was released would race the capture into a
+    409 - the bug this whole file exists for, arriving through a new door.
+    """
+    gate = LiveGate()
+
+    async def scenario() -> None:
+        await gate.enter("tab")
+        waiter = asyncio.create_task(gate.stop("tab"))
+        await asyncio.sleep(0.05)
+        # Not released yet, so the close must still be waiting.
+        assert waiter.done() is False
+        assert gate.count == 1
+
+        await gate.leave("tab")
+        assert await waiter is True
+        assert gate.count == 0
+
+    asyncio.run(scenario())
+
+
+def test_stop_gives_up_on_a_stream_that_will_not_die():
+    """A wedged stream must not turn Stop into a hang."""
+    gate = LiveGate()
+
+    async def scenario() -> None:
+        await gate.enter("tab")
+        started = asyncio.get_running_loop().time()
+        assert await gate.stop("tab", timeout=0.05) is True
+        assert asyncio.get_running_loop().time() - started < 1.0
+        # It asked; it could not confirm. The count says so rather than lying.
+        assert gate.count == 1
 
     asyncio.run(scenario())
 
@@ -83,9 +129,20 @@ def test_close_endpoint_reports_what_it_did():
 
             gate: LiveGate = app.state.gate
             stop = await gate.enter("abc")
+
+            # Stand in for the stream body: the real one watches `stop`, breaks
+            # on the next chunk, and releases the gate in its `finally`.
+            async def consume() -> None:
+                await stop.wait()
+                await gate.leave("abc")
+
+            consumer = asyncio.create_task(consume())
             closed = await client.post("/api/live/close?t=abc")
-            assert closed.json() == {"stopped": True, "live_viewers": 1}
+            # The count is already down by the time the answer arrives: that is
+            # what lets the page capture immediately after a Stop.
+            assert closed.json() == {"stopped": True, "live_viewers": 0}
             assert stop.is_set() is True
+            await consumer
 
             # Without a token there is nothing to stop, and no way to guess.
             assert (await client.post("/api/live/close")).json()["stopped"] is False

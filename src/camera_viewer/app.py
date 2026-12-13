@@ -35,40 +35,58 @@ class LiveGate:
 
     def __init__(self) -> None:
         self._count = 0
-        # token -> the event that ends one particular stream. The page sends
-        # its token with each stream and can then say "stop that one" - which
-        # is the only release that works when the browser refuses to abort an
-        # MJPEG request by itself (Safari never does; Chrome does not when the
-        # element is detached).
-        self._stops: dict[str, asyncio.Event] = {}
+        # token -> (the event that ends that stream, the event that says it
+        # finished). The page sends its token with each stream and can then
+        # say "stop that one" - the only release that works when the browser
+        # refuses to abort an MJPEG request by itself (Safari never does;
+        # Chrome does not once the element is detached).
+        #
+        # `done` exists because ending a stream is not instantaneous: setting
+        # `stop` only makes the body notice on its *next* chunk, and the count
+        # is released in that body's `finally`. A caller that has just asked
+        # for a stop and immediately takes a still would otherwise race the
+        # release and be refused by the very gate it had just lowered.
+        self._streams: dict[str, tuple[asyncio.Event, asyncio.Event]] = {}
         self._lock = asyncio.Lock()
 
     async def enter(self, token: str = "") -> asyncio.Event:
         """Count a viewer and return the event that ends it."""
         stop = asyncio.Event()
+        done = asyncio.Event()
         async with self._lock:
             self._count += 1
             if token:
-                self._stops[token] = stop
+                self._streams[token] = (stop, done)
         return stop
 
     async def leave(self, token: str = "") -> None:
+        done: asyncio.Event | None = None
         async with self._lock:
             self._count = max(0, self._count - 1)
             if token:
-                self._stops.pop(token, None)
+                entry = self._streams.pop(token, None)
+                done = entry[1] if entry is not None else None
+        if done is not None:
+            done.set()
 
-    async def stop(self, token: str) -> bool:
-        """Ask one stream to end. False when that token is not open.
+    async def stop(self, token: str, timeout: float = 5.0) -> bool:
+        """End one stream and wait for it to actually be gone.
 
-        The body notices on its next chunk and closes itself, so the count is
-        released by the same `finally` as a browser disconnect would.
+        False when that token is not open. True means the count has been
+        released too, so a capture issued immediately afterwards is accepted.
+        The wait is bounded: a stream that will not die must not turn the
+        page's Stop into a hang.
         """
         async with self._lock:
-            stop = self._stops.get(token)
-        if stop is None:
+            entry = self._streams.get(token)
+        if entry is None:
             return False
+        stop, done = entry
         stop.set()
+        try:
+            await asyncio.wait_for(done.wait(), timeout=timeout)
+        except TimeoutError:
+            pass
         return True
 
     @property
