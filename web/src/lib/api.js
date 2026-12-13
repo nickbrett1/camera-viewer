@@ -87,15 +87,20 @@ export async function takeSnapshot() {
 }
 
 /**
- * Run the one-shot full-resolution capture. tiny stops ustreamer, shoots, and
- * restarts it, so this is slow by nature and refuses while a live view is open.
- * POST because it mutates the camera's state, which is also why it is not
- * retried automatically.
+ * Switch the camera between HD (1920x1080) and 4K (3840x2160).
+ *
+ * This is a mode change, not a capture: it stops and starts ustreamer on tiny,
+ * so it takes seconds and any live view is closed by the server first. The
+ * answer says what the camera now reports (`mode`, `width`, `height`), whether
+ * the choice will survive a reboot (`persisted`), and how many live views had
+ * to be closed (`closed_viewers`).
+ * @param {"hd"|"4k"} mode
  */
-export async function runViewTest() {
-  const res = await fetch("/api/viewtest", {
+export async function setResolution(mode) {
+  const res = await fetch("/api/resolution", {
     method: "POST",
-    headers: { accept: "application/json" },
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ mode }),
   });
   if (!res.ok) throw await toError(res);
   return res.json();

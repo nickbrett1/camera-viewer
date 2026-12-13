@@ -22,6 +22,15 @@ class TinyUnavailable(RuntimeError):
     """The tiny box did not answer, or answered with an error status."""
 
 
+class TinyRejected(RuntimeError):
+    """tiny refused the request on its merits: an unknown value, not an outage.
+
+    Kept apart from TinyUnavailable because the two are different answers to
+    the reader: a 400 is "you asked for something that is not a resolution",
+    a 503 is "the box is not listening right now".
+    """
+
+
 class TinyClient:
     """Talks to tiny. Must be opened before use and closed at shutdown."""
 
@@ -80,29 +89,49 @@ class TinyClient:
         except (httpx.HTTPError, ValueError) as exc:
             raise TinyUnavailable(f"health failed: {exc}") from exc
 
-    async def viewtest(self) -> dict[str, Any]:
-        """Ask tiny to take the one-shot full-resolution still.
+    async def resolution(self) -> dict[str, Any]:
+        """What resolution the camera is running at, and what it will boot at.
 
-        tiny stops ustreamer, runs its single v4l2-ctl capture, restarts
-        ustreamer and returns metadata. The caller then fetches the JPEG from
-        `viewtest_image()`; the two-step shape keeps a 4K frame out of a JSON
-        body and out of this process's memory twice.
+        tiny reports `mode` as "hd", "4k" or "custom" - the last when ustreamer
+        is at a size neither of the two known ones names, which is the honest
+        answer for a stale `--resolution` that nobody chose here.
         """
         try:
-            resp = await self._http().post(f"{self._health}/viewtest")
+            resp = await self._http().get(f"{self._health}/resolution")
             resp.raise_for_status()
             return resp.json()
         except (httpx.HTTPError, ValueError) as exc:
-            raise TinyUnavailable(f"viewtest failed: {exc}") from exc
+            raise TinyUnavailable(f"resolution failed: {exc}") from exc
 
-    async def viewtest_image(self) -> bytes:
-        """The JPEG produced by the last view test."""
+    async def set_resolution(self, mode: str) -> dict[str, Any]:
+        """Switch the camera between "hd" and "4k".
+
+        This stops and starts ustreamer, so it takes a second or two and any
+        open stream is cut. tiny persists the choice, so the answer to "did it
+        stick" is `persisted` rather than an assumption.
+        """
         try:
-            resp = await self._http().get(f"{self._health}/viewtest/latest.jpg")
-            resp.raise_for_status()
+            resp = await self._http().post(f"{self._health}/resolution", json={"mode": mode})
         except httpx.HTTPError as exc:
-            raise TinyUnavailable(f"viewtest image failed: {exc}") from exc
-        return resp.content
+            raise TinyUnavailable(f"resolution switch failed: {exc}") from exc
+        if resp.status_code >= 400:
+            # tiny says *what* went wrong - "ustreamer did not come back at
+            # 3840x2160" is the whole point of the answer, and a bare status
+            # line would throw it away.
+            detail = "tiny rejected that resolution"
+            try:
+                body = resp.json()
+                if isinstance(body.get("detail"), str):
+                    detail = body["detail"]
+            except ValueError:
+                pass
+            if resp.status_code < 500:
+                raise TinyRejected(detail)
+            raise TinyUnavailable(detail)
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise TinyUnavailable(f"resolution switch returned no JSON: {exc}") from exc
 
     @asynccontextmanager
     async def open_stream(self) -> AsyncIterator[tuple[str, Callable[[], AsyncIterator[bytes]]]]:

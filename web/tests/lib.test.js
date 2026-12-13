@@ -15,7 +15,7 @@ import {
   getCamera,
   getFrames,
   liveStreamUrl,
-  runViewTest,
+  setResolution,
   takeSnapshot,
 } from "../src/lib/api.js";
 
@@ -224,27 +224,33 @@ describe("api client", () => {
     expect(liveStreamUrl("abc")).toBe("/api/live?t=abc");
   });
 
-  it("posts the view test and returns the capture", async () => {
+  it("posts a resolution switch and returns what the camera came back at", async () => {
     globalThis.fetch = vi.fn(async () => ({
       ok: true,
       status: 200,
-      json: async () => ({ frame: { id: 1 } }),
+      json: async () => ({ mode: "4k", width: 3840, height: 2160, persisted: true }),
     }));
-    await expect(runViewTest()).resolves.toEqual({ frame: { id: 1 } });
-    expect(globalThis.fetch).toHaveBeenCalledWith("/api/viewtest", {
+    await expect(setResolution("4k")).resolves.toEqual({
+      mode: "4k",
+      width: 3840,
+      height: 2160,
+      persisted: true,
+    });
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/resolution", {
       method: "POST",
-      headers: { accept: "application/json" },
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ mode: "4k" }),
     });
   });
 
-  it("reports a refused view test", async () => {
+  it("reports a failed resolution switch with the server's reason", async () => {
     globalThis.fetch = vi.fn(async () => ({
       ok: false,
-      status: 409,
-      statusText: "Conflict",
-      json: async () => ({ detail: "a live view is open" }),
+      status: 503,
+      statusText: "Service Unavailable",
+      json: async () => ({ detail: "ustreamer did not come back at 3840x2160" }),
     }));
-    await expect(runViewTest()).rejects.toThrow("a live view is open");
+    await expect(setResolution("4k")).rejects.toThrow("ustreamer did not come back");
   });
 });
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 
 import httpx
 
@@ -20,39 +21,70 @@ from camera_viewer.config import Config
 JPEG = b"\xff\xd8\xff\xe0not really a jpeg\xff\xd9"
 
 
-def _fake_tiny(request: httpx.Request) -> httpx.Response:
-    """The two upstreams, answered without a camera or a network."""
-    path = request.url.path
-    if path == "/snapshot":
-        return httpx.Response(200, content=JPEG, headers={"content-type": "image/jpeg"})
-    if path == "/viewtest":
-        return httpx.Response(
-            200,
-            json={
-                "width": 3840,
-                "height": 2160,
-                "bytes": len(JPEG),
-                "path": "/data/viewtest/a.jpg",
-                "name": "a.jpg",
-                "taken_at": "2026-12-13T00:00:00Z",
-                "url": "/viewtest/latest.jpg",
-            },
-        )
-    if path == "/viewtest/latest.jpg":
-        return httpx.Response(200, content=JPEG, headers={"content-type": "image/jpeg"})
-    if path == "/state":
-        return httpx.Response(
-            200,
-            json={
-                "source": {
-                    "online": True,
-                    "resolution": {"width": 1920, "height": 1080},
-                    "desired_fps": 15,
-                    "captured_fps": 15,
-                }
-            },
-        )
-    return httpx.Response(200, json={"camera_present": True})
+class FakeTiny:
+    """Both upstream ports, answered without a camera or a network.
+
+    Stateful because the resolution switch is: a POST has to be visible to the
+    next GET, and the test needs to see what tiny was actually asked for.
+    """
+
+    def __init__(
+        self, mode: str = "hd", reject: bool = False, broken: bool = False, answer: bool = True
+    ) -> None:
+        self.mode = mode
+        self.answer = answer
+        self.reject = reject
+        self.broken = broken
+        self.switch_calls: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/snapshot":
+            return httpx.Response(200, content=JPEG, headers={"content-type": "image/jpeg"})
+        if path == "/resolution":
+            if not self.answer and request.method == "GET":
+                return httpx.Response(500, text="boom")
+            if request.method == "POST":
+                mode = str(json.loads(request.content or b"{}").get("mode", ""))
+                self.switch_calls.append(mode)
+                if self.reject:
+                    return httpx.Response(400, json={"detail": f"unknown mode '{mode}'"})
+                if self.broken:
+                    return httpx.Response(503, json={"detail": "ustreamer did not come back"})
+                self.mode = mode
+                return httpx.Response(
+                    200,
+                    json={
+                        "mode": self.mode,
+                        "width": 3840 if self.mode == "4k" else 1920,
+                        "height": 2160 if self.mode == "4k" else 1080,
+                        "persisted": True,
+                        "changed": True,
+                        "restarted": True,
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "mode": self.mode,
+                    "width": 3840 if self.mode == "4k" else 1920,
+                    "height": 2160 if self.mode == "4k" else 1080,
+                    "persisted": True,
+                },
+            )
+        if path == "/state":
+            return httpx.Response(
+                200,
+                json={
+                    "source": {
+                        "online": True,
+                        "resolution": {"width": 1920, "height": 1080},
+                        "desired_fps": 15,
+                        "captured_fps": 15,
+                    }
+                },
+            )
+        return httpx.Response(200, json={"camera_present": True})
 
 
 @contextlib.asynccontextmanager
@@ -67,10 +99,10 @@ async def _client(app):
         async with httpx.AsyncClient(transport=transport, base_url="http://viewer") as client:
             yield client
 
-def _app(tmp_path):
+def _app(tmp_path, fake: FakeTiny | None = None):
     return create_app(
         config=Config(data_dir=tmp_path),
-        transport=httpx.MockTransport(_fake_tiny),
+        transport=httpx.MockTransport(fake or FakeTiny()),
     )
 
 
@@ -258,8 +290,10 @@ def test_a_still_takes_the_camera_from_another_device(tmp_path):
     asyncio.run(scenario())
 
 
-def test_a_view_test_takes_the_camera_from_another_device(tmp_path):
-    app = _app(tmp_path)
+def test_a_resolution_switch_takes_the_camera_from_another_device(tmp_path):
+    """The switch restarts ustreamer, so every stream has to go - and be counted."""
+    fake = FakeTiny()
+    app = _app(tmp_path, fake)
 
     async def scenario() -> None:
         gate: LiveGate = app.state.gate
@@ -271,25 +305,102 @@ def test_a_view_test_takes_the_camera_from_another_device(tmp_path):
 
         consumer = asyncio.create_task(consume())
         async with _client(app) as client:
-            res = await client.post("/api/viewtest")
+            res = await client.post("/api/resolution", json={"mode": "4k"})
             assert res.status_code == 200
-            assert res.json()["closed_viewers"] == 1
-            assert res.json()["frame"]["kind"] == "viewtest"
+            body = res.json()
+            assert body["mode"] == "4k"
+            assert body["width"] == 3840
+            assert body["persisted"] is True
+            assert body["closed_viewers"] == 1
         assert gate.count == 0
+        assert fake.switch_calls == ["4k"]
         await consumer
 
     asyncio.run(scenario())
 
 
-def test_nothing_is_closed_when_nobody_is_watching(tmp_path):
-    app = _app(tmp_path)
+def test_a_switch_to_the_current_mode_still_closes_nothing_extra(tmp_path):
+    """Nobody watching, nothing to close: the answer says zero, not a guess."""
+    fake = FakeTiny()
+    app = _app(tmp_path, fake)
+
+    async def scenario() -> None:
+        async with _client(app) as client:
+            res = await client.post("/api/resolution", json={"mode": "hd"})
+            assert res.status_code == 200
+            assert res.json()["closed_viewers"] == 0
+            assert res.json()["height"] == 1080
+
+    asyncio.run(scenario())
+
+
+def test_an_unknown_mode_is_refused_before_any_stream_dies(tmp_path):
+    """Validate first: a typo must not cost another device its picture."""
+    fake = FakeTiny()
+    app = _app(tmp_path, fake)
 
     async def scenario() -> None:
         gate: LiveGate = app.state.gate
+        stop = await gate.enter("a-forgotten-tab")
         async with _client(app) as client:
-            res = await client.post("/api/viewtest")
-            assert res.status_code == 200
-            assert res.json()["closed_viewers"] == 0
-        assert gate.count == 0
+            res = await client.post("/api/resolution", json={"mode": "8k"})
+            assert res.status_code == 400
+            assert "hd" in res.json()["detail"]
+        # The stream was never asked to stop, so the tab behind it still works.
+        assert stop.is_set() is False
+        assert gate.count == 1
+        assert fake.switch_calls == []
+        await gate.leave("a-forgotten-tab")
+
+    asyncio.run(scenario())
+
+
+def test_a_refusal_from_tiny_is_a_400_not_a_crash(tmp_path):
+    app = _app(tmp_path, FakeTiny(reject=True))
+
+    async def scenario() -> None:
+        async with _client(app) as client:
+            res = await client.post("/api/resolution", json={"mode": "4k"})
+            assert res.status_code == 400
+            assert "unknown mode" in res.json()["detail"]
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_switch_is_a_503(tmp_path):
+    """ustreamer not coming back is an outage, and the page needs the reason."""
+    app = _app(tmp_path, FakeTiny(broken=True))
+
+    async def scenario() -> None:
+        async with _client(app) as client:
+            res = await client.post("/api/resolution", json={"mode": "4k"})
+            assert res.status_code == 503
+            assert "did not come back" in res.json()["detail"]
+
+    asyncio.run(scenario())
+
+
+def test_a_missing_resolution_is_not_an_unreachable_camera(tmp_path):
+    """The toggle is one button; a side query failing must not dim the whole page."""
+    app = _app(tmp_path, FakeTiny(answer=False))
+
+    async def scenario() -> None:
+        async with _client(app) as client:
+            body = (await client.get("/api/camera")).json()
+            assert body["reachable"] is True
+            assert body["problems"] == []
+            assert body["resolution"] is None
+
+    asyncio.run(scenario())
+
+
+def test_the_camera_read_carries_the_resolution_mode(tmp_path):
+    app = _app(tmp_path, FakeTiny(mode="4k"))
+
+    async def scenario() -> None:
+        async with _client(app) as client:
+            body = (await client.get("/api/camera")).json()
+            assert body["resolution"]["mode"] == "4k"
+            assert body["resolution"]["width"] == 3840
 
     asyncio.run(scenario())

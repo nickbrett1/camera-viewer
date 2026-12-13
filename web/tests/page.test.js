@@ -13,6 +13,8 @@ const cameraOnline = {
   reachable: true,
   problems: [],
   live_viewers: 0,
+  // What tiny:8081 /resolution reports: the mode the camera is running at.
+  resolution: { mode: "hd", width: 1920, height: 1080, persisted: true },
   ustreamer: {
     ok: true,
     result: {
@@ -38,6 +40,7 @@ const cameraOffline = {
   reachable: false,
   problems: ["ustreamer: state failed: connection refused"],
   live_viewers: 0,
+  resolution: null,
   ustreamer: {},
   tiny: {},
 };
@@ -48,6 +51,7 @@ const cameraDegraded = {
   reachable: false,
   problems: ["health: health failed: All connection attempts failed"],
   live_viewers: 0,
+  resolution: null,
   ustreamer: {
     ok: true,
     result: {
@@ -226,48 +230,47 @@ describe("camera viewer page", () => {
     ).toBeInTheDocument();
   });
 
-  it("runs the full-resolution test and shows its result", async () => {
-    respond("POST", "/api/viewtest", () =>
-      json({
-        frame: {
-          id: 9,
-          captured_at: "2026-01-02T04:00:00Z",
-          url: "/api/frames/2026/01/02/b-viewtest.jpg",
-          bytes: 4096,
-          width: 3840,
-          height: 2160,
-          kind: "viewtest",
-        },
-        tiny: {},
-      }),
-    );
-
+  it("has a resolution switch instead of the one-shot full-res test", async () => {
     render(Page);
     await screen.findByText("Online");
-    await fireEvent.click(screen.getByRole("button", { name: "Full-res test" }));
-
-    expect(
-      await screen.findByText("Full-resolution capture taken at 3840×2160."),
-    ).toBeInTheDocument();
-    expect(screen.getByAltText("Full-resolution test")).toHaveAttribute(
-      "src",
-      "/api/frames/2026/01/02/b-viewtest.jpg",
-    );
+    // The switch replaced it: 4K is what the stream runs at now, so a separate
+    // one-shot capture at 4K would be the same picture by a longer route.
+    expect(screen.queryByRole("button", { name: /full-res/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "HD" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "4K" })).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("puts the stream back after a full-res test, and says what it closed", async () => {
-    respond("POST", "/api/viewtest", () =>
+  it("follows the camera when it is already running at 4K", async () => {
+    respond("GET", "/api/camera", () =>
+      json({ ...cameraOnline, resolution: { mode: "4k", width: 3840, height: 2160, persisted: true } }),
+    );
+    render(Page);
+    await screen.findByText("Online");
+    expect(screen.getByRole("button", { name: "4K" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "HD" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("switches to 4K, says what it closed, and puts the stream back", async () => {
+    let mode = "hd";
+    respond("GET", "/api/camera", () =>
       json({
-        frame: {
-          id: 9,
-          captured_at: "2026-01-02T04:00:00Z",
-          url: "/api/frames/2026/01/02/b-viewtest.jpg",
-          bytes: 4096,
-          width: 3840,
-          height: 2160,
-          kind: "viewtest",
+        ...cameraOnline,
+        resolution: {
+          mode,
+          width: mode === "4k" ? 3840 : 1920,
+          height: mode === "4k" ? 2160 : 1080,
+          persisted: true,
         },
-        tiny: {},
+      }),
+    );
+    respond("POST", "/api/resolution", () =>
+      json({
+        mode: "4k",
+        width: 3840,
+        height: 2160,
+        persisted: true,
+        changed: true,
+        restarted: true,
         closed_viewers: 1,
       }),
     );
@@ -277,20 +280,58 @@ describe("camera viewer page", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
     expect(screen.getByAltText("Live camera view")).toBeInTheDocument();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Full-res test" }));
+    mode = "4k";
+    await fireEvent.click(screen.getByRole("button", { name: "4K" }));
 
-    // The capture is reported, including the viewer it had to displace - the
-    // gate is shared, so "somebody else is watching" must not read as a
-    // refusal aimed at this page.
+    // The switch restarts ustreamer, so the gate is shared just as it is for a
+    // capture: whoever else was watching has to be told about it.
     expect(
-      await screen.findByText(/Full-resolution capture taken at 3840×2160\..*Closed 1 other live view/),
+      await screen.findByText(/Camera switched to 4K \(3840×2160\)\..*Closed 1 other live view/),
     ).toBeInTheDocument();
 
-    // ...and the picture comes back, once the camera is serving again.
+    // ...and the picture comes back, at the new size.
     const resumed = await screen.findByAltText("Live camera view", {}, { timeout: 4000 });
     expect(resumed.getAttribute("src")).toMatch(/^\/api\/live\?t=/);
+    expect(screen.getByRole("button", { name: "4K" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("does not switch to the mode the camera is already in", async () => {
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "HD" }));
+    // No POST: restarting ustreamer to arrive where it already is would drop
+    // the stream for nothing, and the fetch stub would fail the test loudly.
+    expect(
+      globalThis.fetch.mock.calls.some(([url]) => String(url).includes("/api/resolution")),
+    ).toBe(false);
+  });
+
+  it("says when the camera could not remember the choice", async () => {
+    respond("POST", "/api/resolution", () =>
+      json({ mode: "4k", width: 3840, height: 2160, persisted: false, closed_viewers: 0 }),
+    );
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "4K" }));
+    expect(
+      await screen.findByText(/Camera switched to 4K \(3840×2160\)\. The camera could not remember it\./),
+    ).toBeInTheDocument();
+  });
+
+  it("surfaces a failed switch and still restores the stream", async () => {
+    respond("POST", "/api/resolution", () =>
+      json({ detail: "ustreamer did not come back at 3840x2160" }, 503),
+    );
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+    await fireEvent.click(screen.getByRole("button", { name: "4K" }));
+
+    expect(await screen.findByText("ustreamer did not come back at 3840x2160")).toBeInTheDocument();
+    expect(
+      await screen.findByAltText("Live camera view", {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+  });
 
   it("opens the live stream and closes it again", async () => {
     render(Page);

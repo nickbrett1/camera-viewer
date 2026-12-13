@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import Config
 from .store import FrameStore
-from .tiny import TinyClient, TinyUnavailable
+from .tiny import TinyClient, TinyRejected, TinyUnavailable
 
 WEB_DIST = Path("web/build")
 
@@ -176,6 +176,16 @@ def create_app(
         except TinyUnavailable as exc:
             problems.append(f"health: {exc}")
 
+        # Not a `problem` when this fails: the switch is one button, and a
+        # camera whose stream and status line are fine must not be called
+        # unreachable because a side query did not answer. The page renders a
+        # toggle with no mode selected instead.
+        resolution: dict[str, Any] | None = None
+        try:
+            resolution = await tiny.resolution()
+        except TinyUnavailable:
+            resolution = None
+
         return JSONResponse(
             {
                 "reachable": not problems,
@@ -183,8 +193,41 @@ def create_app(
                 "live_viewers": gate.count,
                 "ustreamer": state,
                 "tiny": health,
+                "resolution": resolution,
             }
         )
+
+    @app.post("/api/resolution")
+    async def set_resolution(body: dict[str, Any] | None = None) -> JSONResponse:
+        """Switch the camera between 1920x1080 and 3840x2160 for everyone.
+
+        This is a mode change, not a capture: it stops and starts ustreamer on
+        tiny and every attached stream dies with it. So the streams are closed
+        first, deliberately, and the number closed is reported - a reader who
+        switched resolution on their phone has no other way to learn that the
+        tab on the wall went dark.
+
+        The mode is validated before anything is closed, so a typo cannot cost
+        another device its picture.
+        """
+        mode = str((body or {}).get("mode", "")).strip().lower()
+        if mode not in {"hd", "4k"}:
+            raise HTTPException(status_code=400, detail="mode must be 'hd' or '4k'")
+
+        closed = await gate.close_all()
+        if gate.count:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{gate.count} live view(s) could not be closed; stop them and try again",
+            )
+        try:
+            meta = await tiny.set_resolution(mode)
+        except TinyRejected as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except TinyUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        return JSONResponse({**meta, "closed_viewers": closed})
 
     @app.get("/api/frame/meta")
     async def frame_meta() -> JSONResponse:
@@ -286,36 +329,6 @@ def create_app(
         """
         stopped = await gate.stop(t) if t else False
         return JSONResponse({"stopped": stopped, "live_viewers": gate.count})
-
-    @app.post("/api/viewtest")
-    async def viewtest() -> JSONResponse:
-        """One-shot full-resolution capture: tiny stops ustreamer, shoots, restarts.
-
-        tiny would also refuse while a stream is open; the difference is that
-        this says so without a round trip, and closes the streams first - a
-        stale tab on another device must not make the button dead.
-        """
-        closed = await gate.close_all()
-        if gate.count:
-            raise HTTPException(
-                status_code=409,
-                detail=f"{gate.count} live view(s) could not be closed; stop them and try again",
-            )
-        try:
-            meta = await tiny.viewtest()
-            jpeg = await tiny.viewtest_image()
-        except TinyUnavailable as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-        width = meta.get("width")
-        height = meta.get("height")
-        frame = store.save(
-            jpeg,
-            kind="viewtest",
-            width=width if isinstance(width, int) else None,
-            height=height if isinstance(height, int) else None,
-        )
-        return JSONResponse({"frame": frame.as_dict(), "tiny": meta, "closed_viewers": closed})
 
     if WEB_DIST.is_dir():
         app.mount("/", StaticFiles(directory=str(WEB_DIST), html=True), name="web")

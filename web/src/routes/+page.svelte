@@ -1,6 +1,13 @@
 <script>
   import { onMount } from "svelte";
-  import { closeLive, getCamera, getFrames, liveStreamUrl, runViewTest, takeSnapshot } from "$lib/api.js";
+  import {
+    closeLive,
+    getCamera,
+    getFrames,
+    liveStreamUrl,
+    setResolution,
+    takeSnapshot,
+  } from "$lib/api.js";
   import {
     errorMessage,
     formatBytes,
@@ -79,7 +86,7 @@
   /** @type {any} */
   let selected = $state(null);
 
-  let busy = $state(/** @type {""|"snapshot"|"viewtest"} */ (""));
+  let busy = $state(/** @type {""|"snapshot"|"resolution"} */ (""));
   let notice = $state("");
   let noticeKind = $state(/** @type {"info"|"error"} */ ("info"));
 
@@ -128,6 +135,17 @@
   // it once here keeps the status strip from reading "—" for a resolution the
   // camera is plainly reporting.
   const ustreamer = $derived(ustreamerSource(camera));
+  // What the camera says it is running at. "custom" is a real answer - a
+  // ustreamer started by hand at some other size must not light up HD or 4K -
+  // and "" means the side query did not answer at all.
+  const resolutionMode = $derived(
+    typeof camera?.resolution?.mode === "string" ? camera.resolution.mode : "",
+  );
+  /** @type {{mode: "hd"|"4k", label: string}[]} */
+  const RESOLUTIONS = [
+    { mode: "hd", label: "HD" },
+    { mode: "4k", label: "4K" },
+  ];
 
   const statusLabel = $derived(
     checking
@@ -381,37 +399,44 @@
     }
   }
 
-  async function viewTest() {
-    if (busy) return;
-    busy = "viewtest";
-    // Same promise as the still: a capture is a glance, so if the reader was
-    // watching they get the picture back when the 4K frame has landed.
+  /**
+   * Change the resolution the camera streams at.
+   *
+   * This replaces the old one-shot full-resolution capture: rather than taking
+   * a 4K still and handing the stream back at HD, the stream itself runs at
+   * 4K, and a still taken afterwards is a 4K still. The cost is that ustreamer
+   * is restarted underneath the stream, so every live view dies - including
+   * this one and anyone else's, which the notice reports.
+   * @param {"hd"|"4k"} mode
+   */
+  async function switchResolution(mode) {
+    if (busy || mode === resolutionMode) return;
+    busy = "resolution";
     const wasLive = liveOpen;
+    const label = mode === "4k" ? "4K" : "HD";
     try {
-      // tiny stops ustreamer for the 4K shot, so a live view must go first -
-      // same reasoning as the still, and the same wait for the release.
+      // Closed deliberately before the switch: ustreamer is about to be
+      // restarted and the open stream would die mid-frame anyway, leaving the
+      // page showing a broken image rather than a new stream.
       if (wasLive) await stopLive();
-      const data = await runViewTest();
-      viewer = {
-        kind: "viewtest",
-        url: data.frame.url,
-        label: "Full-resolution test",
-        detail: `${formatResolution(data.frame)} · ${formatBytes(data.frame.bytes)}`,
-      };
+      const data = await setResolution(mode);
+      // Report the mode the camera came back at, not the one requested: a
+      // restart that answered 200 but landed somewhere else must not leave the
+      // toggle claiming something untrue.
+      await refreshCamera();
+      const stuck = data.persisted === false ? " The camera could not remember it." : "";
       showNotice(
-        `Full-resolution capture taken at ${formatResolution(data.frame)}.${closedSuffix(
+        `Camera switched to ${label} (${data.width}×${data.height}).${stuck}${closedSuffix(
           data.closed_viewers ?? 0,
         )}`,
       );
-      await refreshFrames();
     } catch (error) {
-      showNotice(errorMessage(error, "The view test could not run"), "error");
+      showNotice(errorMessage(error, "The resolution could not be changed"), "error");
     } finally {
       busy = "";
-      // The view test restarts ustreamer on tiny before it answers, but not
-      // necessarily before it is ready to serve: wait for a camera read that
-      // says so rather than racing the supervisor into a 503.
-      if (wasLive) resumeLive();
+      // Reopened on the way out either way: a failed switch leaves the reader
+      // just as unable to see the road as a successful one did.
+      if (wasLive) await resumeLive();
     }
   }
 
@@ -514,7 +539,7 @@
         </span>
         <div>
           <h1 class="text-xl font-semibold tracking-tight">Camera viewer</h1>
-          <p class="text-xs text-slate-400">Live view, stills and full-resolution tests from tiny.</p>
+          <p class="text-xs text-slate-400">Live view and stills from tiny, at HD or 4K.</p>
         </div>
       </div>
 
@@ -670,20 +695,39 @@
               {busy === "snapshot" ? "Taking still…" : "Take still"}
             </button>
 
-            <button
-              type="button"
-              onclick={viewTest}
-              disabled={busy !== ""}
-              title="One-shot full-resolution capture: stops the live view and ustreamer briefly"
-              class="rounded-lg border border-slate-700 bg-slate-800/60 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+            <div
+              role="group"
+              aria-label="Stream resolution"
+              class="flex items-center overflow-hidden rounded-lg border border-slate-700 bg-slate-800/60 text-sm font-medium"
             >
-              {busy === "viewtest" ? "Capturing…" : "Full-res test"}
-            </button>
+              {#each RESOLUTIONS as option (option.mode)}
+                <button
+                  type="button"
+                  onclick={() => switchResolution(option.mode)}
+                  disabled={busy !== "" || !ustreamerUp}
+                  aria-pressed={resolutionMode === option.mode}
+                  title={option.mode === "hd"
+                    ? "Stream at 1920×1080. Restarts ustreamer; the choice sticks across restarts."
+                    : "Stream at 3840×2160, about 150 Mbps. Restarts ustreamer; the choice sticks across restarts."}
+                  class="px-3.5 py-2 transition disabled:cursor-not-allowed disabled:opacity-40 {resolutionMode ===
+                  option.mode
+                    ? 'bg-cyan-500 text-slate-950'
+                    : 'text-slate-200 hover:bg-slate-700'}"
+                >
+                  {option.label}
+                </button>
+              {/each}
+            </div>
 
             <span class="ml-auto text-xs text-slate-400">
-              {formatResolution(ustreamer)} · {camera?.live_viewers ?? 0} viewer{(camera?.live_viewers ?? 0) === 1
-                ? ""
-                : "s"}
+              {#if busy === "resolution"}
+                Switching…
+              {:else}
+                {formatResolution(ustreamer)} · {camera?.live_viewers ?? 0} viewer{(camera?.live_viewers ??
+                  0) === 1
+                  ? ""
+                  : "s"}
+              {/if}
             </span>
           </div>
         </section>
@@ -719,7 +763,7 @@
                     </span>
                     <span class="block px-2.5 py-2">
                       <span class="block text-[11px] font-medium text-slate-200">
-                        {frame.kind === "viewtest" ? "Full-res test" : frame.kind === "manual" ? "Manual" : "Still"}
+                        {frame.kind === "viewtest" ? "4K capture" : frame.kind === "manual" ? "Manual" : "Still"}
                       </span>
                       <span class="block text-[11px] text-slate-400">{formatTime(frame.captured_at)}</span>
                     </span>
