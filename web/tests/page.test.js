@@ -236,6 +236,9 @@ describe("camera viewer page", () => {
     // source is cleared so the server sees the disconnect and frees the
     // camera for "Take still".
     expect(live.getAttribute("src")).toBe("");
+    // ...and that clear is our own doing, not a stream failure to report.
+    expect(screen.queryByText(/live stream ended/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/a live view is open/i)).not.toBeInTheDocument();
   });
 
   it("separates what the camera is doing from what the box is doing", async () => {

@@ -37,6 +37,10 @@
   let liveState = $state(/** @type {"idle"|"connecting"|"live"|"error"} */ ("idle"));
   let liveError = $state("");
   let streamToken = $state("");
+  // Set while we are tearing a stream down on purpose, so the `error` event
+  // from clearing its src is not reported as a stream failure. Plain `let`:
+  // nothing renders from it.
+  let ignoringStreamError = false;
 
   /** @type {{kind: string, url: string, label: string, detail: string}} */
   let viewer = $state({ kind: "none", url: "", label: "", detail: "" });
@@ -170,6 +174,7 @@
       return;
     }
     stopLive();
+    ignoringStreamError = false;
     liveError = "";
     streamToken = String(Date.now());
     liveState = "connecting";
@@ -191,6 +196,21 @@
   }
 
   function stopLive() {
+    // The abort has to happen *before* the state change: clearing
+    // `liveState` tears the <img> down, and an element that is already gone
+    // cannot be told to stop loading. Chrome keeps reading a
+    // multipart/x-mixed-replace request into a detached element, so without
+    // this the server never sees a disconnect, the live gate is never
+    // released, and every capture answers 409 until the container restarts.
+    const stream = liveImg;
+    if (stream) {
+      stream.src = "";
+    }
+    liveImg = null;
+    // The src clear fires `error` on the element; it is our own doing, not a
+    // stream failure, so it must not turn into a banner.
+    ignoringStreamError = true;
+
     clearInterval(probeTimer);
     clearTimeout(graceTimer);
     probeTimer = undefined;
@@ -198,24 +218,13 @@
     liveState = "idle";
     liveError = "";
     streamToken = "";
-    // Chrome does not abort a `multipart/x-mixed-replace` image request when
-    // the <img> leaves the DOM: it keeps reading into a detached element, so
-    // the server never sees a disconnect, never releases the live gate, and
-    // "Take still" answers 409 until the container restarts. Clearing the
-    // source is what actually closes the connection (measured: viewer count
-    // 1 -> 0 within a second). Done after the state change, so the `error`
-    // event this fires is ignored by onStreamError.
-    if (liveImg) {
-      liveImg.src = "";
-      liveImg = null;
-    }
     // A viewport-sized overlay with nothing in it is a blank screen; leaving
     // live view leaves full screen with it.
     if (pseudoFullscreen) setPseudoFullscreen(false);
   }
 
   function onStreamError() {
-    if (!liveOpen) return;
+    if (!liveOpen || ignoringStreamError) return;
     clearInterval(probeTimer);
     clearTimeout(graceTimer);
     liveState = "error";
