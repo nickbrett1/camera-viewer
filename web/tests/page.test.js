@@ -335,6 +335,8 @@ describe("camera viewer page", () => {
 
       const enter = await screen.findByRole("button", { name: "Full screen" });
       expect(enter).toHaveAttribute("aria-pressed", "false");
+      // It lives on the picture, not in the toolbar below it.
+      expect(enter.closest(".viewer-stage")).not.toBeNull();
 
       await fireEvent.click(enter);
 
@@ -353,6 +355,22 @@ describe("camera viewer page", () => {
         "aria-pressed",
         "false",
       );
+    } finally {
+      fullscreen.restore();
+    }
+  });
+
+  it("fills the screen on a double-click on the picture", async () => {
+    const fullscreen = installFullscreen();
+    try {
+      render(Page);
+      await screen.findByText("Online");
+
+      const stage = document.querySelector(".viewer-stage");
+      await fireEvent.doubleClick(stage);
+
+      expect(fullscreen.requested).toHaveLength(1);
+      expect(await screen.findByRole("button", { name: "Exit full screen" })).toBeInTheDocument();
     } finally {
       fullscreen.restore();
     }

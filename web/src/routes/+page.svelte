@@ -235,6 +235,19 @@
     setPseudoFullscreen(true);
   }
 
+  /**
+   * Double-click is the shortcut every video player has, and on a touch screen
+   * it is the only gesture that reveals the control at all.
+   * @param {MouseEvent} event
+   */
+  function onStageDoubleClick(event) {
+    if (!(liveOpen || shown)) return;
+    // A double-click on the button itself would toggle twice and end where it
+    // started.
+    if (/** @type {HTMLElement} */ (event.target)?.closest("button")) return;
+    toggleFullscreen();
+  }
+
   /** @param {boolean} on */
   function setPseudoFullscreen(on) {
     pseudoFullscreen = on;
@@ -381,10 +394,14 @@
             ? 'fixed inset-0 z-[60] m-0 flex h-screen w-screen flex-col rounded-none border-0 bg-black'
             : 'rounded-2xl border border-slate-800 bg-slate-900/60 shadow-lg shadow-black/20'}"
         >
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <!-- Double-click is a shortcut for the button inside, which is the
+               accessible control; the stage itself is not interactive. -->
           <div
             class="viewer-stage relative w-full bg-black {pseudoFullscreen
               ? 'min-h-0 flex-1'
               : 'aspect-video'}"
+            ondblclick={onStageDoubleClick}
           >
             {#if liveOpen}
               <img
@@ -423,6 +440,32 @@
                   <p class="max-w-xs text-xs">Start the live view, or take a still to store the first frame.</p>
                 </div>
               </div>
+            {/if}
+
+            {#if liveOpen || shown}
+              <!-- On the picture, not in the toolbar: the image is what is
+                   being enlarged, and this is where every video player puts
+                   the control. Revealed on hover/focus by CSS; always visible
+                   once active, since it is the way out. -->
+              <button
+                type="button"
+                onclick={toggleFullscreen}
+                aria-label={fullscreenActive ? "Exit full screen" : "Full screen"}
+                aria-pressed={fullscreenActive}
+                data-active={fullscreenActive}
+                title={fullscreenActive
+                  ? "Leave full screen (Escape also works)"
+                  : "Fill the screen with the camera image (or double-click the picture)"}
+                class="stage-control absolute bottom-3 right-3 grid size-9 place-items-center rounded-lg border border-slate-500/50 bg-slate-950/70 text-slate-100 shadow-lg shadow-black/40 backdrop-blur transition hover:bg-slate-900 focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="size-4" aria-hidden="true">
+                  {#if fullscreenActive}
+                    <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+                  {:else}
+                    <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+                  {/if}
+                </svg>
+              </button>
             {/if}
           </div>
 
@@ -470,18 +513,6 @@
             >
               {busy === "viewtest" ? "Capturing…" : "Full-res test"}
             </button>
-
-            {#if liveOpen || shown}
-              <button
-                type="button"
-                onclick={toggleFullscreen}
-                aria-pressed={fullscreenActive}
-                title={fullscreenActive ? "Leave full screen (Escape also works)" : "Fill the screen with the camera image"}
-                class="rounded-lg border border-slate-700 bg-slate-800/60 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800"
-              >
-                {fullscreenActive ? "Exit full screen" : "Full screen"}
-              </button>
-            {/if}
 
             <span class="ml-auto text-xs text-slate-400">
               {formatResolution(ustreamer)} · {camera?.live_viewers ?? 0} viewer{(camera?.live_viewers ?? 0) === 1

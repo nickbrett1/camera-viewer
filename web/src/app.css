@@ -38,3 +38,31 @@ body {
   aspect-ratio: auto;
   min-height: 0;
 }
+
+/*
+ * The full-screen control sits on the picture, like a video player's, and is
+ * revealed by hovering or focusing the stage - invisible the rest of the time
+ * so it does not sit permanently on the road. A pointer that cannot hover
+ * (touch) gets it permanently, because there is no hover to reveal it with,
+ * and the active state stays visible because it is also the way out.
+ */
+.stage-control {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.viewer-stage:hover .stage-control,
+.viewer-stage:focus-within .stage-control,
+.stage-control:focus-visible,
+.stage-control[data-active="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .stage-control {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
