@@ -55,9 +55,15 @@
   // reachable without hunting for the browser's own escape hint.
   let stageEl = $state(/** @type {HTMLElement|null} */ (null));
   let isFullscreen = $state(false);
-  // jsdom has no Fullscreen API, and neither do some embedded browsers; the
-  // button is only offered when the element can actually honour it.
-  const fullscreenAvailable = $derived(typeof stageEl?.requestFullscreen === "function");
+  // Second, CSS-only full screen for the browsers that will not give us the
+  // real one: Safari on iPhone never implements element fullscreen, an older
+  // desktop Safari lacks it, and any page embedded in an iframe without
+  // `allow="fullscreen"` is refused even though the API exists. The stage is
+  // moved to a fixed, viewport-sized overlay instead, so the button always
+  // does something rather than reporting a browser policy the reader cannot
+  // change.
+  let pseudoFullscreen = $state(false);
+  const fullscreenActive = $derived(isFullscreen || pseudoFullscreen);
   /** @type {ReturnType<typeof setInterval>|undefined} */
   let pollTimer;
   /** @type {ReturnType<typeof setInterval>|undefined} */
@@ -192,6 +198,9 @@
     liveState = "idle";
     liveError = "";
     streamToken = "";
+    // A viewport-sized overlay with nothing in it is a blank screen; leaving
+    // live view leaves full screen with it.
+    if (pseudoFullscreen) setPseudoFullscreen(false);
   }
 
   function onStreamError() {
@@ -203,18 +212,35 @@
   }
 
   async function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else if (stageEl) {
-        await stageEl.requestFullscreen();
-      }
-    } catch (error) {
-      // Browsers reject the request when it is not user-initiated or the page
-      // is in an iframe without `allow="fullscreen"`; saying so beats a button
-      // that appears to do nothing.
-      showNotice(errorMessage(error, "Full screen was refused by the browser"), "error");
+    if (isFullscreen) {
+      await document.exitFullscreen().catch(() => {});
+      return;
     }
+    if (pseudoFullscreen) {
+      setPseudoFullscreen(false);
+      return;
+    }
+    // Ask for the real thing first. If the browser has no API, or has one and
+    // refuses (iframe policy, not user-initiated), the fixed overlay is the
+    // next best and needs no permission at all - so the click never dies on a
+    // message about browser policy.
+    if (typeof stageEl?.requestFullscreen === "function") {
+      try {
+        await stageEl.requestFullscreen();
+        return;
+      } catch {
+        // fall through to the overlay
+      }
+    }
+    setPseudoFullscreen(true);
+  }
+
+  /** @param {boolean} on */
+  function setPseudoFullscreen(on) {
+    pseudoFullscreen = on;
+    // The overlay is `position: fixed`, so the page behind it must stop
+    // scrolling or the document scrolls under a viewport-sized layer.
+    document.documentElement.style.overflow = on ? "hidden" : "";
   }
 
   async function snapshot() {
@@ -275,6 +301,8 @@
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       clearInterval(pollTimer);
       stopLive();
+      // Leaving the page must not leave the document scroll-locked.
+      document.documentElement.style.overflow = "";
       for (const url of objectUrls) URL.revokeObjectURL(url);
     };
   });
@@ -287,7 +315,9 @@
 
 <svelte:window
   onkeydown={(event) => {
-    if (event.key === "Escape") selected = null;
+    if (event.key !== "Escape") return;
+    if (selected !== null) selected = null;
+    else if (pseudoFullscreen) setPseudoFullscreen(false);
   }}
 />
 
@@ -347,9 +377,15 @@
       <div class="flex flex-col gap-4">
         <section
           bind:this={stageEl}
-          class="viewer-shell overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 shadow-lg shadow-black/20"
+          class="viewer-shell overflow-hidden {pseudoFullscreen
+            ? 'fixed inset-0 z-[60] m-0 flex h-screen w-screen flex-col rounded-none border-0 bg-black'
+            : 'rounded-2xl border border-slate-800 bg-slate-900/60 shadow-lg shadow-black/20'}"
         >
-          <div class="viewer-stage relative aspect-video w-full bg-black">
+          <div
+            class="viewer-stage relative w-full bg-black {pseudoFullscreen
+              ? 'min-h-0 flex-1'
+              : 'aspect-video'}"
+          >
             {#if liveOpen}
               <img
                 bind:this={liveImg}
@@ -435,15 +471,15 @@
               {busy === "viewtest" ? "Capturing…" : "Full-res test"}
             </button>
 
-            {#if fullscreenAvailable && (liveOpen || shown)}
+            {#if liveOpen || shown}
               <button
                 type="button"
                 onclick={toggleFullscreen}
-                aria-pressed={isFullscreen}
-                title={isFullscreen ? "Leave full screen (Escape also works)" : "Fill the screen with the camera image"}
+                aria-pressed={fullscreenActive}
+                title={fullscreenActive ? "Leave full screen (Escape also works)" : "Fill the screen with the camera image"}
                 class="rounded-lg border border-slate-700 bg-slate-800/60 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800"
               >
-                {isFullscreen ? "Exit full screen" : "Full screen"}
+                {fullscreenActive ? "Exit full screen" : "Full screen"}
               </button>
             {/if}
 

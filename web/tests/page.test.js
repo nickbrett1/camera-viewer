@@ -358,10 +358,48 @@ describe("camera viewer page", () => {
     }
   });
 
-  it("hides the full-screen button when the browser cannot do it", async () => {
+  it("falls back to a viewport overlay where the browser has no Fullscreen API", async () => {
     render(Page);
     await screen.findByText("Online");
-    expect(screen.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+
+    // Safari on iPhone, and any page in an iframe without `allow="fullscreen"`,
+    // gets here: there is no promise to await, only CSS.
+    const enter = await screen.findByRole("button", { name: "Full screen" });
+    await fireEvent.click(enter);
+
+    const exit = await screen.findByRole("button", { name: "Exit full screen" });
+    expect(exit).toHaveAttribute("aria-pressed", "true");
+
+    const shell = exit.closest("section");
+    expect(shell.classList.contains("fixed")).toBe(true);
+    expect(shell.querySelector(".viewer-stage").classList.contains("aspect-video")).toBe(false);
+    expect(document.documentElement.style.overflow).toBe("hidden");
+
+    // Escape is the one key a reader tries; it must give the page back.
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(await screen.findByRole("button", { name: "Full screen" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(shell.classList.contains("fixed")).toBe(false);
+    expect(document.documentElement.style.overflow).toBe("");
+  });
+
+  it("falls back to the overlay when the browser refuses permission", async () => {
+    const refused = vi.fn(() => Promise.reject(new TypeError("permission denied")));
+    Element.prototype.requestFullscreen = refused;
+    try {
+      render(Page);
+      await screen.findByText("Online");
+      await fireEvent.click(await screen.findByRole("button", { name: "Full screen" }));
+
+      expect(refused).toHaveBeenCalled();
+      const exit = await screen.findByRole("button", { name: "Exit full screen" });
+      expect(exit.closest("section").classList.contains("fixed")).toBe(true);
+    } finally {
+      delete Element.prototype.requestFullscreen;
+      document.documentElement.style.overflow = "";
+    }
   });
 
   it("opens a stored frame in a dialog and closes on Escape", async () => {
