@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/svelte";
+import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/svelte";
 import Page from "../src/routes/+page.svelte";
 
 /*
@@ -276,7 +276,9 @@ describe("camera viewer page", () => {
     render(Page);
     const image = await screen.findByAltText("Latest capture");
     expect(image).toHaveAttribute("src", "/api/frames/2026/01/02/a-view.jpg");
-    expect(screen.getByText("Still")).toBeInTheDocument();
+    const summary = within(screen.getByRole("region", { name: "Stored frames summary" }));
+    expect(summary.getByText("1 stored")).toBeInTheDocument();
+    expect(summary.getByText("HD")).toBeInTheDocument();
   });
 
   it("renders the offline state and the server's problems", async () => {
@@ -328,11 +330,11 @@ describe("camera viewer page", () => {
     body = framesBody;
     await fireEvent(document, new Event("visibilitychange"));
 
-    expect(await screen.findByAltText(/Stored frame from/)).toHaveAttribute(
-      "src",
-      "/api/frames/2026/01/02/a-view.jpg",
-    );
-    expect(screen.getByText("1 stored")).toBeInTheDocument();
+    expect(await screen.findByText("1 stored")).toBeInTheDocument();
+    // The panel is counts now: one HD frame, and a way in to the rest.
+    const summary = within(screen.getByRole("region", { name: "Stored frames summary" }));
+    expect(summary.getByText("HD")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Browse all" })).toBeInTheDocument();
     // No button to press: the panel header is a count, not a control.
     expect(screen.queryByRole("button", { name: /reload/i })).not.toBeInTheDocument();
   });
@@ -828,13 +830,51 @@ describe("camera viewer page", () => {
     }
   });
 
+  it("keeps the archive off the page, behind a count", async () => {
+    render(Page);
+    await screen.findByText("Online");
+
+    // The stage above is already showing the newest capture, so a list of
+    // every one of them was length for its own sake.
+    expect(screen.queryByAltText(/Stored frame from/)).not.toBeInTheDocument();
+    const summary = within(screen.getByRole("region", { name: "Stored frames summary" }));
+    expect(summary.getByText("HD")).toBeInTheDocument();
+    expect(summary.getByText("1")).toBeInTheDocument();
+  });
+
+  it("drills in and groups the archive by resolution, biggest first", async () => {
+    respond("GET", "/api/frames", () =>
+      json({
+        frames: [
+          { id: 8, captured_at: "2026-01-02T04:00:00Z", url: "/api/frames/b.jpg", bytes: 900_000, width: 1920, height: 1080, kind: "view" },
+          { id: 9, captured_at: "2026-01-02T05:00:00Z", url: "/api/frames/c.jpg", bytes: 940_000, width: 3840, height: 2160, kind: "view" },
+        ],
+      }),
+    );
+    render(Page);
+    await screen.findByText("Online");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Browse all" }));
+
+    const panel = await screen.findByRole("dialog", { name: "Stored frames" });
+    const headings = [...panel.querySelectorAll("h3")].map((h) => h.textContent.replace(/\s+/g, " ").trim());
+    // 4K first: the biggest shelf is the one worth looking at.
+    expect(headings).toEqual(["4K 1", "HD 1"]);
+  });
+
   it("opens a stored frame in a dialog and closes on Escape", async () => {
     render(Page);
     await screen.findByText("Online");
 
-    await fireEvent.click(screen.getByRole("button", { name: /Stored frame from/ }));
-    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Browse all" }));
+    await fireEvent.click(await screen.findByRole("button", { name: /Stored frame from/ }));
+    expect(await screen.findByRole("dialog", { name: "Stored frame" })).toBeInTheDocument();
     expect(screen.getByText("2.0 KB")).toBeInTheDocument();
+
+    // Escape closes the picture first, then the archive under it.
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Stored frame" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Stored frames" })).toBeInTheDocument();
 
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

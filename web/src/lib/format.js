@@ -87,6 +87,48 @@ export function frameRates(camera) {
 }
 
 /**
+ * Which shelf a stored frame belongs on: 4K, HD, or "we never recorded it".
+ *
+ * The threshold is 4K-ish rather than exactly 3840 because the Brio also
+ * advertises 4096×2160, and a frame that big is certainly not HD. An unrecorded
+ * size gets its own group instead of being guessed at from byte count - a
+ * 900 KB still is usually 4K, and "usually" is how a gallery starts lying.
+ * @param {{width?: unknown, height?: unknown}} [frame]
+ * @returns {"4k" | "hd" | "other"}
+ */
+export function frameGroup(frame) {
+  const width = Number(frame?.width);
+  if (!Number.isFinite(width) || width <= 0) return "other";
+  return width >= 3000 ? "4k" : "hd";
+}
+
+/**
+ * Frames bucketed for display, biggest shelf first, each group newest first.
+ * Empty groups are dropped so the page never renders a heading with nothing
+ * under it.
+ * @param {Array<{width?: unknown, height?: unknown, captured_at?: string}>} [frames]
+ */
+export function groupFrames(frames) {
+  /** @type {Record<"4k"|"hd"|"other", string>} */
+  const labels = { "4k": "4K", hd: "HD", other: "Unknown size" };
+  /** @type {Record<"4k"|"hd"|"other", any[]>} */
+  const buckets = { "4k": [], hd: [], other: [] };
+  for (const frame of Array.isArray(frames) ? frames : []) {
+    buckets[frameGroup(frame)].push(frame);
+  }
+  /** @type {("4k"|"hd"|"other")[]} */
+  const order = ["4k", "hd", "other"];
+  return order
+    .filter((key) => buckets[key].length > 0)
+    .map((key) => ({
+      key,
+      label: labels[key],
+      count: buckets[key].length,
+      frames: buckets[key].sort((a, b) => String(b.captured_at).localeCompare(String(a.captured_at))),
+    }));
+}
+
+/**
  * `1920×1080` from a frame or from ustreamer's `resolution` object. Accepts
  * either the nested shape or width/height at the top level, because ustreamer
  * has used both across versions.

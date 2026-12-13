@@ -26,6 +26,47 @@ CREATE TABLE IF NOT EXISTS frames (
 CREATE INDEX IF NOT EXISTS frames_captured_at ON frames (captured_at DESC);
 """
 
+# JPEG start-of-frame markers carry the picture's dimensions. Reading them is a
+# scan of a few hundred bytes, not a decode, so the store can know how big a
+# frame is for the price of a header read.
+_SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
+
+
+def jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
+    """`(width, height)` from a JPEG's own header, or None if it cannot be read.
+
+    Only the marker segments before the scan data are walked. A truncated or
+    non-JPEG body returns None rather than a guess: an unknown size is honest,
+    and the gallery has a group for it.
+    """
+    if len(data) < 4 or data[0:2] != b"\xff\xd8":
+        return None
+    offset = 2
+    end = len(data)
+    while offset + 9 <= end:
+        if data[offset] != 0xFF:
+            offset += 1
+            continue
+        marker = data[offset + 1]
+        offset += 2
+        # Standalone markers carry no length field.
+        if marker == 0x01 or 0xD0 <= marker <= 0xD9:
+            continue
+        if offset + 2 > end:
+            return None
+        length = int.from_bytes(data[offset : offset + 2], "big")
+        if length < 2:
+            return None
+        if marker in _SOF_MARKERS:
+            if offset + 7 > end:
+                return None
+            height = int.from_bytes(data[offset + 3 : offset + 5], "big")
+            width = int.from_bytes(data[offset + 5 : offset + 7], "big")
+            return (width, height) if width and height else None
+        offset += length
+    return None
+
+
 # kind: 'view' = a still taken through the normal snapshot route,
 #       'viewtest' = the one-shot full-resolution capture,
 #       'manual' = reserved for anything a future button asks for.
@@ -69,6 +110,7 @@ class FrameStore:
         self.frames_dir.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(SCHEMA)
+        self._record_missing_sizes()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
@@ -92,6 +134,13 @@ class FrameStore:
         """Write a JPEG and record it. Returns the stored row."""
         if kind not in KINDS:
             raise ValueError(f"unknown frame kind: {kind}")
+
+        if width is None or height is None:
+            # The JPEG already says how big it is; asking the caller to know is
+            # how the store ended up full of nulls it could not group by.
+            measured = jpeg_dimensions(jpeg)
+            if measured is not None:
+                width, height = measured
 
         stamp = captured_at or datetime.now(UTC)
         if stamp.tzinfo is None:
@@ -129,6 +178,31 @@ class FrameStore:
             height=height,
             kind=kind,
         )
+
+    def _record_missing_sizes(self) -> None:
+        """Fill in dimensions for rows written before the store read them.
+
+        One pass at startup over a handful of files, and a no-op afterwards -
+        cheaper than a migration and it means the gallery's groups are right
+        for frames captured by every earlier version of this app.
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, path FROM frames WHERE width IS NULL OR height IS NULL"
+            ).fetchall()
+        for row in rows:
+            rel = str(row["path"]).removeprefix("/api/frames/")
+            path = self.frame_file(rel)
+            if path is None:
+                continue
+            measured = jpeg_dimensions(path.read_bytes())
+            if measured is None:
+                continue
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE frames SET width = ?, height = ? WHERE id = ?",
+                    (measured[0], measured[1], int(row["id"])),
+                )
 
     def latest(self, kind: str | None = None) -> Frame | None:
         """The newest frame, optionally of one kind. None when the store is empty."""

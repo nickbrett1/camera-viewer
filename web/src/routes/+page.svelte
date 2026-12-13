@@ -13,6 +13,7 @@
     formatBytes,
     formatResolution,
     frameRates,
+    groupFrames,
     boxHealth,
     cameraHealth,
     formatTime,
@@ -47,7 +48,9 @@
   // this long, the stream is not coming and the page says so instead of
   // spinning forever.
   const STREAM_GRACE_MS = 12_000;
-  const GALLERY_LIMIT = 24;
+  // Enough to be the whole archive for a good while; the browse panel groups
+  // whatever arrives, so this is a ceiling rather than a page size.
+  const FRAME_LIMIT = 200;
   // Live view is the default: opening the page is the moment you want to see
   // the road, and an MJPEG stream costs one connection and no decode.
   // `?live=0` is the opt-out - reach for it to open the page idle, and the
@@ -104,6 +107,10 @@
   let viewer = $state({ kind: "none", url: "", label: "", detail: "" });
   /** @type {any} */
   let selected = $state(null);
+  // The archive is behind a door now: the page's own picture is the newest
+  // capture, and a wall of thumbnails under it answered a question nobody was
+  // asking while they watched the road.
+  let browseOpen = $state(false);
 
   let busy = $state(/** @type {""|"snapshot"|"resolution"} */ (""));
   let notice = $state("");
@@ -157,6 +164,8 @@
   // Asked for, achieved, and actually sent - three numbers that fail for three
   // different reasons, which is why the strip shows them apart.
   const rates = $derived(frameRates(camera));
+  // Grouped for the browse panel, and counted for the summary on the page.
+  const frameGroups = $derived(groupFrames(frames));
   // What the camera says it is running at. "custom" is a real answer - a
   // ustreamer started by hand at some other size must not light up HD or 4K -
   // and "" means the side query did not answer at all.
@@ -207,6 +216,17 @@
     };
   });
 
+  function openBrowse() {
+    browseOpen = true;
+    // The panel is its own scroll surface; the page behind it must not move.
+    document.documentElement.style.overflow = "hidden";
+  }
+
+  function closeBrowse() {
+    browseOpen = false;
+    document.documentElement.style.overflow = "";
+  }
+
   /**
    * @param {string} text
    * @param {"info"|"error"} [kind]
@@ -248,7 +268,7 @@
 
   async function refreshFrames() {
     try {
-      frames = (await getFrames(GALLERY_LIMIT)).frames ?? [];
+      frames = (await getFrames(FRAME_LIMIT)).frames ?? [];
       framesError = "";
     } catch (error) {
       framesError = errorMessage(error, "Could not load stored frames");
@@ -561,6 +581,7 @@
   onkeydown={(event) => {
     if (event.key !== "Escape") return;
     if (selected !== null) selected = null;
+    else if (browseOpen) closeBrowse();
     else if (pseudoFullscreen) setPseudoFullscreen(false);
   }}
 />
@@ -790,7 +811,10 @@
           </div>
         </section>
 
-        <section class="rounded-2xl border border-slate-800 bg-slate-900/60">
+        <section
+          aria-label="Stored frames summary"
+          class="rounded-2xl border border-slate-800 bg-slate-900/60"
+        >
           <div class="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
             <h2 class="text-sm font-semibold tracking-tight">Stored frames</h2>
             <span class="text-xs text-slate-500">{frames.length} stored</span>
@@ -800,35 +824,30 @@
             <p class="px-4 py-6 text-sm text-rose-300">{framesError}</p>
           {:else if frames.length === 0}
             <p class="px-4 py-6 text-sm text-slate-400">
-              Nothing stored yet. A still or a full-res test lands here.
+              Nothing stored yet. A still lands here.
             </p>
           {:else}
-            <ul class="grid grid-cols-2 gap-3 p-3 sm:grid-cols-3 md:grid-cols-4">
-              {#each frames as frame (frame.id)}
-                <li>
-                  <button
-                    type="button"
-                    onclick={() => (selected = frame)}
-                    class="group block w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950 text-left transition hover:border-cyan-500/50"
-                  >
-                    <span class="block aspect-video w-full overflow-hidden bg-black">
-                      <img
-                        src={frame.url}
-                        alt="Stored frame from {formatTime(frame.captured_at)}"
-                        loading="lazy"
-                        class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                      />
-                    </span>
-                    <span class="block px-2.5 py-2">
-                      <span class="block text-[11px] font-medium text-slate-200">
-                        {frame.kind === "viewtest" ? "4K capture" : frame.kind === "manual" ? "Manual" : "Still"}
-                      </span>
-                      <span class="block text-[11px] text-slate-400">{formatTime(frame.captured_at)}</span>
-                    </span>
-                  </button>
-                </li>
+            <!-- Counts, not thumbnails. The stage above is already showing the
+                 newest capture; a list of every one of them made the page long
+                 to answer a question ("what have I got?") that fits in a chip,
+                 and made finding one of them a scroll. -->
+            <div class="flex flex-wrap items-center gap-2 px-4 py-3">
+              {#each frameGroups as group (group.key)}
+                <span
+                  class="rounded-lg border border-slate-700/70 bg-slate-950/50 px-2.5 py-1 text-xs text-slate-300"
+                >
+                  <span class="font-semibold text-slate-100">{group.label}</span>
+                  <span class="text-slate-500"> · </span>{group.count}
+                </span>
               {/each}
-            </ul>
+              <button
+                type="button"
+                onclick={openBrowse}
+                class="ml-auto rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-500/20"
+              >
+                Browse all
+              </button>
+            </div>
           {/if}
         </section>
       </div>
@@ -964,6 +983,70 @@
     </footer>
   </div>
 </div>
+
+{#if browseOpen}
+  <div
+    class="fixed inset-0 z-40 flex flex-col bg-slate-950/97 backdrop-blur-sm"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Stored frames"
+  >
+    <div class="flex flex-wrap items-center gap-3 border-b border-slate-800 px-4 py-3">
+      <h2 class="text-sm font-semibold tracking-tight">Stored frames</h2>
+      <span class="text-xs text-slate-500">{frames.length} stored</span>
+      <button
+        type="button"
+        onclick={closeBrowse}
+        class="ml-auto rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+      >
+        Close
+      </button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto px-4 py-4">
+      {#if frames.length === 0}
+        <p class="py-10 text-center text-sm text-slate-400">Nothing stored yet.</p>
+      {/if}
+      <!-- One section per resolution, biggest first. The old list was newest
+           first whatever the size, so a 4K frame and a 1080p one sat side by
+           side at the same thumbnail size and looked like the same thing. -->
+      {#each frameGroups as group (group.key)}
+        <section class="mb-8">
+          <h3 class="mb-2 flex items-baseline gap-2 text-xs font-semibold tracking-wide text-slate-300 uppercase">
+            {group.label}
+            <span class="font-normal normal-case text-slate-500">{group.count}</span>
+          </h3>
+          <ul class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+            {#each group.frames as frame (frame.id)}
+              <li>
+                <button
+                  type="button"
+                  onclick={() => (selected = frame)}
+                  class="group block w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950 text-left transition hover:border-cyan-500/50"
+                >
+                  <span class="block aspect-video w-full overflow-hidden bg-black">
+                    <img
+                      src={frame.url}
+                      alt="Stored frame from {formatTime(frame.captured_at)}"
+                      loading="lazy"
+                      class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                  </span>
+                  <span class="block px-2.5 py-2">
+                    <span class="block text-[11px] font-medium text-slate-200">
+                      {formatResolution(frame)}
+                    </span>
+                    <span class="block text-[11px] text-slate-400">{formatTime(frame.captured_at)}</span>
+                  </span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/each}
+    </div>
+  </div>
+{/if}
 
 {#if selected}
   <div
