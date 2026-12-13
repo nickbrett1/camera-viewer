@@ -223,6 +223,21 @@ describe("camera viewer page", () => {
     expect(screen.getByRole("button", { name: "Start live view" })).toBeInTheDocument();
   });
 
+  it("aborts the stream request when the live view is stopped", async () => {
+    render(Page);
+    await screen.findByText("Online");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+    const live = screen.getByAltText("Live camera view");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Stop live view" }));
+
+    // Removing the <img> does not close a multipart request in Chrome; the
+    // source is cleared so the server sees the disconnect and frees the
+    // camera for "Take still".
+    expect(live.getAttribute("src")).toBe("");
+  });
+
   it("separates what the camera is doing from what the box is doing", async () => {
     render(Page);
     await screen.findByText("Online");

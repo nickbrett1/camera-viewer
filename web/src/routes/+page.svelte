@@ -198,6 +198,17 @@
     liveState = "idle";
     liveError = "";
     streamToken = "";
+    // Chrome does not abort a `multipart/x-mixed-replace` image request when
+    // the <img> leaves the DOM: it keeps reading into a detached element, so
+    // the server never sees a disconnect, never releases the live gate, and
+    // "Take still" answers 409 until the container restarts. Clearing the
+    // source is what actually closes the connection (measured: viewer count
+    // 1 -> 0 within a second). Done after the state change, so the `error`
+    // event this fires is ignored by onStreamError.
+    if (liveImg) {
+      liveImg.src = "";
+      liveImg = null;
+    }
     // A viewport-sized overlay with nothing in it is a blank screen; leaving
     // live view leaves full screen with it.
     if (pseudoFullscreen) setPseudoFullscreen(false);
