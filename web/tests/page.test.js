@@ -147,10 +147,73 @@ describe("camera viewer page", () => {
   it("reports the camera as online and shows its resolution", async () => {
     render(Page);
     expect(await screen.findByText("Online")).toBeInTheDocument();
-    expect(screen.getByText("1920×1080")).toBeInTheDocument();
+    // Twice: the status strip and the camera card both name the size.
+    expect(screen.getAllByText("1920×1080").length).toBeGreaterThan(0);
     // The real /state shape nests resolution under result.source; the page
     // must unwrap it rather than render a dash for a value the camera reports.
     expect(screen.getByText("Desired fps")).toBeInTheDocument();
+    // The strip's own readout: asked-for 15, delivered 15.
+    expect(screen.getByText("capture 15 fps")).toBeInTheDocument();
+  });
+
+  it("shows the rate the stream is actually being sent at", async () => {
+    respond("GET", "/api/camera", () =>
+      json({
+        ...cameraOnline,
+        ustreamer: {
+          ...cameraOnline.ustreamer,
+          result: {
+            ...cameraOnline.ustreamer.result,
+            stream: { clients: 1, clients_stat: { a: { fps: 14 } } },
+          },
+        },
+      }),
+    );
+    render(Page);
+    await screen.findByText("Online");
+    expect(screen.getByText("capture 15 fps")).toBeInTheDocument();
+    expect(screen.getByText("stream 14 fps")).toBeInTheDocument();
+    // Same number, once in the diagnostics card.
+    expect(screen.getByText("Streamed fps")).toBeInTheDocument();
+  });
+
+  it("warns when the stream falls behind what the camera delivers", async () => {
+    respond("GET", "/api/camera", () =>
+      json({
+        ...cameraOnline,
+        ustreamer: {
+          ...cameraOnline.ustreamer,
+          result: {
+            ...cameraOnline.ustreamer.result,
+            source: { ...cameraOnline.ustreamer.result.source, captured_fps: 15 },
+            stream: { clients: 1, clients_stat: { a: { fps: 6 } } },
+          },
+        },
+      }),
+    );
+    render(Page);
+    await screen.findByText("Online");
+    // A 15-captured / 6-sent stream is the network, most likely at 4K, and it
+    // has to look different from a camera that is merely slow.
+    expect(screen.getByText("stream 6 fps")).toHaveClass("text-amber-300");
+  });
+
+  it("warns when the camera delivers fewer frames than ustreamer asked for", async () => {
+    respond("GET", "/api/camera", () =>
+      json({
+        ...cameraOnline,
+        ustreamer: {
+          ...cameraOnline.ustreamer,
+          result: {
+            ...cameraOnline.ustreamer.result,
+            source: { ...cameraOnline.ustreamer.result.source, desired_fps: 15, captured_fps: 9 },
+          },
+        },
+      }),
+    );
+    render(Page);
+    await screen.findByText("Online");
+    expect(screen.getByText("capture 9/15 fps")).toHaveClass("text-amber-300");
   });
 
   it("shows the newest stored frame instead of an empty viewer", async () => {

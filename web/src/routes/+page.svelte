@@ -12,6 +12,7 @@
     errorMessage,
     formatBytes,
     formatResolution,
+    frameRates,
     boxHealth,
     cameraHealth,
     formatTime,
@@ -135,6 +136,9 @@
   // it once here keeps the status strip from reading "—" for a resolution the
   // camera is plainly reporting.
   const ustreamer = $derived(ustreamerSource(camera));
+  // Asked for, achieved, and actually sent - three numbers that fail for three
+  // different reasons, which is why the strip shows them apart.
+  const rates = $derived(frameRates(camera));
   // What the camera says it is running at. "custom" is a real answer - a
   // ustreamer started by hand at some other size must not light up HD or 4K -
   // and "" means the side query did not answer at all.
@@ -719,14 +723,34 @@
               {/each}
             </div>
 
-            <span class="ml-auto text-xs text-slate-400">
+            <span class="ml-auto flex flex-wrap items-center gap-x-2 text-xs text-slate-400">
               {#if busy === "resolution"}
                 Switching…
               {:else}
-                {formatResolution(ustreamer)} · {camera?.live_viewers ?? 0} viewer{(camera?.live_viewers ??
-                  0) === 1
-                  ? ""
-                  : "s"}
+                <span>{formatResolution(ustreamer)}</span>
+                {#if rates.captured}
+                  <span
+                    title="Frames the camera is delivering, of {rates.desired || 'the requested'} per second"
+                    class={rates.desired && rates.captured < rates.desired
+                      ? "font-medium text-amber-300"
+                      : ""}
+                  >
+                    capture {rates.captured}{rates.desired && rates.captured < rates.desired
+                      ? `/${rates.desired}`
+                      : ""} fps
+                  </span>
+                {/if}
+                {#if rates.streamed}
+                  <span
+                    title="Frames per second this stream is being sent at, end to end"
+                    class={rates.short ? "font-medium text-amber-300" : ""}
+                  >
+                    stream {rates.streamed} fps
+                  </span>
+                {/if}
+                <span
+                  >{camera?.live_viewers ?? 0} viewer{(camera?.live_viewers ?? 0) === 1 ? "" : "s"}</span
+                >
               {/if}
             </span>
           </div>
@@ -806,6 +830,21 @@
                 </div>
               {/if}
             {/each}
+            <!-- The end-to-end number, next to the two the device reports:
+                 a 15-captured / 6-sent 4K stream is a network problem, and
+                 only looking at both makes that visible. -->
+            {#if rates.streamed || liveOpen}
+              <div class="flex items-baseline justify-between gap-3">
+                <dt class="text-slate-400">Streamed fps</dt>
+                <dd
+                  class="font-mono text-xs {rates.short
+                    ? 'font-semibold text-amber-300'
+                    : 'text-slate-200'}"
+                >
+                  {rates.streamed || "—"}
+                </dd>
+              </div>
+            {/if}
             <div class="flex items-baseline justify-between gap-3">
               <dt class="text-slate-400">Live viewers</dt>
               <dd class="font-medium text-slate-200">{camera?.live_viewers ?? 0}</dd>

@@ -52,6 +52,41 @@ export function ustreamerSource(camera) {
 }
 
 /**
+ * The three frame rates ustreamer knows about, side by side.
+ *
+ * `desired` is what the streamer was asked for, `captured` is what the device
+ * actually delivered, and `streamed` is what a connected client is being fed.
+ * They diverge for different reasons and that is the point: a gap between
+ * desired and captured is the camera (low light, USB contention), while a gap
+ * between captured and streamed is the network or a slow client - which at 4K
+ * is the number most likely to be short.
+ *
+ * `streamed` comes from the per-client stats rather than `stream.queued_fps`,
+ * because queued frames keep being queued with nobody watching and a rate
+ * nobody receives is not a rate this page should claim.
+ * @param {{ustreamer?: any}} [camera]
+ */
+export function frameRates(camera) {
+  const raw = camera?.ustreamer ?? camera;
+  const state = raw && typeof raw === "object" && raw.result ? raw.result : raw;
+  const source = state?.source && typeof state.source === "object" ? state.source : {};
+  const stream = state?.stream && typeof state.stream === "object" ? state.stream : {};
+  const stats = stream.clients_stat && typeof stream.clients_stat === "object" ? Object.values(stream.clients_stat) : [];
+  const perClient = stats
+    .map((entry) => Number(entry?.fps))
+    .filter((fps) => Number.isFinite(fps) && fps > 0);
+  const captured = Number(source.captured_fps) || 0;
+  const streamed = perClient.length ? Math.max(...perClient) : 0;
+  return {
+    desired: Number(source.desired_fps) || 0,
+    captured,
+    streamed,
+    // One frame short is normal jitter; two or more is a stream falling behind.
+    short: captured > 0 && captured - streamed >= 2,
+  };
+}
+
+/**
  * `1920×1080` from a frame or from ustreamer's `resolution` object. Accepts
  * either the nested shape or width/height at the top level, because ustreamer
  * has used both across versions.

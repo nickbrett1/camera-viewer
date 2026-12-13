@@ -6,6 +6,7 @@ import {
   cameraHealth,
   formatHealthValue,
   formatResolution,
+  frameRates,
   formatTime,
   humanizeKey,
   ustreamerSource,
@@ -251,6 +252,53 @@ describe("api client", () => {
       json: async () => ({ detail: "ustreamer did not come back at 3840x2160" }),
     }));
     await expect(setResolution("4k")).rejects.toThrow("ustreamer did not come back");
+  });
+});
+
+describe("frameRates", () => {
+  it("reads the three rates out of the nested /state shape", () => {
+    const camera = {
+      ustreamer: {
+        ok: true,
+        result: {
+          source: { desired_fps: 15, captured_fps: 15 },
+          stream: { queued_fps: 15, clients: 1, clients_stat: { a: { fps: 14 } } },
+        },
+      },
+    };
+    expect(frameRates(camera)).toEqual({ desired: 15, captured: 15, streamed: 14, short: false });
+  });
+
+  it("reports nothing streamed when nobody is watching", () => {
+    // `queued_fps` keeps ticking with no client; claiming it would show a rate
+    // to nobody.
+    const camera = {
+      ustreamer: { result: { source: { desired_fps: 15, captured_fps: 15 }, stream: { queued_fps: 15, clients: 0 } } },
+    };
+    expect(frameRates(camera).streamed).toBe(0);
+  });
+
+  it("marks a stream that is falling behind what the camera delivers", () => {
+    const camera = {
+      ustreamer: { result: { source: { captured_fps: 15 }, stream: { clients_stat: { a: { fps: 6 } } } } },
+    };
+    expect(frameRates(camera)).toMatchObject({ captured: 15, streamed: 6, short: true });
+  });
+
+  it("does not cry wolf over one frame of jitter", () => {
+    const camera = {
+      ustreamer: { result: { source: { captured_fps: 15 }, stream: { clients_stat: { a: { fps: 14 } } } } },
+    };
+    expect(frameRates(camera).short).toBe(false);
+  });
+
+  it("survives a camera that says nothing at all", () => {
+    const empty = { desired: 0, captured: 0, streamed: 0, short: false };
+    expect(frameRates(null)).toEqual(empty);
+    expect(frameRates({})).toEqual(empty);
+    expect(frameRates({ ustreamer: { result: { stream: { clients_stat: { a: { fps: "n/a" } } } } } })).toEqual(
+      empty,
+    );
   });
 });
 
