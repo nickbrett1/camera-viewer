@@ -68,6 +68,11 @@
   // closing the old stream would end the new one. A counter makes that
   // impossible rather than unlikely.
   let tokenSeq = 0;
+  // One automatic retry per failure, not per second: the budget resets when a
+  // stream is seen to be live again. Plain `let`: nothing renders from it.
+  let streamRetryUsed = false;
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
+  let retryTimer;
 
   /** @type {{kind: string, url: string, label: string, detail: string}} */
   let viewer = $state({ kind: "none", url: "", label: "", detail: "" });
@@ -171,6 +176,17 @@
     noticeKind = kind;
   }
 
+  /**
+   * A capture can take the camera from other viewers, because the gate is
+   * shared by every tab and device. Saying so is the difference between a
+   * feature and a mystery.
+   * @param {number} count
+   */
+  function closedSuffix(count) {
+    if (!count) return "";
+    return ` Closed ${count} other live view${count === 1 ? "" : "s"} to free the camera.`;
+  }
+
   async function refreshCamera() {
     try {
       camera = await getCamera();
@@ -216,6 +232,9 @@
     probeTimer = setInterval(() => {
       if (liveImg && liveImg.naturalWidth > 0) {
         liveState = "live";
+        // Frames are arriving: a later failure is a new event, not the same
+        // one still going wrong.
+        streamRetryUsed = false;
         clearInterval(probeTimer);
       }
     }, 200);
@@ -252,8 +271,10 @@
 
     clearInterval(probeTimer);
     clearTimeout(graceTimer);
+    clearTimeout(retryTimer);
     probeTimer = undefined;
     graceTimer = undefined;
+    retryTimer = undefined;
     liveState = "idle";
     liveError = "";
     streamToken = "";
@@ -269,6 +290,16 @@
     clearTimeout(graceTimer);
     liveState = "error";
     liveError = "The live stream ended. Start it again once the camera is free.";
+    // One automatic retry, because the usual cause is another device taking
+    // the camera for a second - a still or a 4K frame - and the stream is
+    // back a moment later. The budget resets when a stream is *seen* to be
+    // live again, so a repeated failure settles instead of looping.
+    if (!streamRetryUsed) {
+      streamRetryUsed = true;
+      retryTimer = setTimeout(() => {
+        if (liveState === "error") startLive();
+      }, 3000);
+    }
   }
 
   async function toggleFullscreen() {
@@ -329,7 +360,7 @@
       // move is to stop watching. `stopLive` resolves once the server has
       // released its gate, which is what makes the capture legal.
       if (wasLive) await stopLive();
-      const { blob, frameId } = await takeSnapshot();
+      const { blob, frameId, closedViewers } = await takeSnapshot();
       const url = URL.createObjectURL(blob);
       objectUrls.push(url);
       viewer = {
@@ -338,7 +369,7 @@
         label: "Still",
         detail: frameId ? `Frame #${frameId}` : "Stored on the camera host",
       };
-      showNotice("Still captured and stored.");
+      showNotice(`Still captured and stored.${closedSuffix(closedViewers)}`);
       await refreshFrames();
     } catch (error) {
       showNotice(errorMessage(error, "The still could not be taken"), "error");
@@ -353,10 +384,13 @@
   async function viewTest() {
     if (busy) return;
     busy = "viewtest";
+    // Same promise as the still: a capture is a glance, so if the reader was
+    // watching they get the picture back when the 4K frame has landed.
+    const wasLive = liveOpen;
     try {
       // tiny stops ustreamer for the 4K shot, so a live view must go first -
       // same reasoning as the still, and the same wait for the release.
-      if (liveOpen) await stopLive();
+      if (wasLive) await stopLive();
       const data = await runViewTest();
       viewer = {
         kind: "viewtest",
@@ -364,12 +398,39 @@
         label: "Full-resolution test",
         detail: `${formatResolution(data.frame)} · ${formatBytes(data.frame.bytes)}`,
       };
-      showNotice(`Full-resolution capture taken at ${formatResolution(data.frame)}.`);
+      showNotice(
+        `Full-resolution capture taken at ${formatResolution(data.frame)}.${closedSuffix(
+          data.closed_viewers ?? 0,
+        )}`,
+      );
       await refreshFrames();
     } catch (error) {
       showNotice(errorMessage(error, "The view test could not run"), "error");
     } finally {
       busy = "";
+      // The view test restarts ustreamer on tiny before it answers, but not
+      // necessarily before it is ready to serve: wait for a camera read that
+      // says so rather than racing the supervisor into a 503.
+      if (wasLive) resumeLive();
+    }
+  }
+
+  /**
+   * Reopen the stream once the camera is actually serving again.
+   *
+   * A capture that stopped ustreamer leaves a gap of a second or two; calling
+   * startLive() into that gap paints an error banner for a camera that is
+   * fine. Three tries at 700 ms is generous for a supervisor restart and
+   * finite, which matters more.
+   */
+  async function resumeLive() {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await refreshCamera();
+      if (ustreamerUp) {
+        startLive();
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 700));
     }
   }
 

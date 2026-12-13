@@ -89,6 +89,27 @@ class LiveGate:
             pass
         return True
 
+    async def close_all(self, timeout: float = 5.0) -> int:
+        """End every open stream and return how many there were.
+
+        A capture needs the device to itself, and the gate is shared by every
+        tab and device on the network - so "is a live view open" is almost
+        always true now that the page opens watching. Refusing the capture
+        would make the Full-res button unusable whenever the phone in a pocket
+        still had a page open, with a message that blames the reader's own
+        page. So a deliberate capture takes the camera and says what it closed.
+        """
+        async with self._lock:
+            entries = list(self._streams.values())
+        for stop, _ in entries:
+            stop.set()
+        if entries:
+            await asyncio.gather(
+                *(asyncio.wait_for(done.wait(), timeout=timeout) for _, done in entries),
+                return_exceptions=True,
+            )
+        return len(entries)
+
     @property
     def count(self) -> int:
         return self._count
@@ -176,10 +197,14 @@ def create_app(
     @app.post("/api/snapshot")
     async def snapshot() -> Response:
         """Take one still, store it, and return it."""
+        # Take the camera rather than refuse: with live view on by default
+        # every open tab holds the gate, and the reader pressing this is
+        # asking for one frame, not for everyone else's tab to be considered.
+        closed = await gate.close_all()
         if gate.count:
             raise HTTPException(
                 status_code=409,
-                detail="a live view is open; stop it before taking a still",
+                detail=f"{gate.count} live view(s) could not be closed; stop them and try again",
             )
         try:
             jpeg = await tiny.snapshot()
@@ -190,7 +215,7 @@ def create_app(
         return Response(
             content=jpeg,
             media_type="image/jpeg",
-            headers={"X-Frame-Id": str(frame.id)},
+            headers={"X-Frame-Id": str(frame.id), "X-Closed-Viewers": str(closed)},
         )
 
     @app.get("/api/frames")
@@ -266,13 +291,15 @@ def create_app(
     async def viewtest() -> JSONResponse:
         """One-shot full-resolution capture: tiny stops ustreamer, shoots, restarts.
 
-        Refuses while a live view is open. tiny would also refuse, but a 409
-        from here is the one the page can explain without a round trip.
+        tiny would also refuse while a stream is open; the difference is that
+        this says so without a round trip, and closes the streams first - a
+        stale tab on another device must not make the button dead.
         """
+        closed = await gate.close_all()
         if gate.count:
             raise HTTPException(
                 status_code=409,
-                detail="a live view is open; stop it before running the view test",
+                detail=f"{gate.count} live view(s) could not be closed; stop them and try again",
             )
         try:
             meta = await tiny.viewtest()
@@ -288,7 +315,7 @@ def create_app(
             width=width if isinstance(width, int) else None,
             height=height if isinstance(height, int) else None,
         )
-        return JSONResponse({"frame": frame.as_dict(), "tiny": meta})
+        return JSONResponse({"frame": frame.as_dict(), "tiny": meta, "closed_viewers": closed})
 
     if WEB_DIST.is_dir():
         app.mount("/", StaticFiles(directory=str(WEB_DIST), html=True), name="web")

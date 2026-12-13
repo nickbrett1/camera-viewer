@@ -185,7 +185,21 @@ describe("api client", () => {
     expect(globalThis.fetch.mock.calls[0][0]).toBe("/api/frames?limit=5");
   });
 
-  it("returns the JPEG and its frame id from a still", async () => {
+  it("returns the JPEG, its frame id, and how many viewers it had to close", async () => {
+    const blob = new Blob(["jpeg"]);
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      blob: async () => blob,
+      headers: {
+        get: (name) =>
+          ({ "x-frame-id": "12", "x-closed-viewers": "2" })[String(name).toLowerCase()] ?? null,
+      },
+    }));
+    await expect(takeSnapshot()).resolves.toEqual({ blob, frameId: "12", closedViewers: 2 });
+  });
+
+  it("reports no closed viewers when the camera was free", async () => {
     const blob = new Blob(["jpeg"]);
     globalThis.fetch = vi.fn(async () => ({
       ok: true,
@@ -193,7 +207,7 @@ describe("api client", () => {
       blob: async () => blob,
       headers: { get: (name) => (name === "x-frame-id" ? "12" : null) },
     }));
-    await expect(takeSnapshot()).resolves.toEqual({ blob, frameId: "12" });
+    await expect(takeSnapshot()).resolves.toEqual({ blob, frameId: "12", closedViewers: 0 });
   });
 
   it("throws when the still route refuses", async () => {

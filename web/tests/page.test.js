@@ -255,6 +255,43 @@ describe("camera viewer page", () => {
     );
   });
 
+  it("puts the stream back after a full-res test, and says what it closed", async () => {
+    respond("POST", "/api/viewtest", () =>
+      json({
+        frame: {
+          id: 9,
+          captured_at: "2026-01-02T04:00:00Z",
+          url: "/api/frames/2026/01/02/b-viewtest.jpg",
+          bytes: 4096,
+          width: 3840,
+          height: 2160,
+          kind: "viewtest",
+        },
+        tiny: {},
+        closed_viewers: 1,
+      }),
+    );
+
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+    expect(screen.getByAltText("Live camera view")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Full-res test" }));
+
+    // The capture is reported, including the viewer it had to displace - the
+    // gate is shared, so "somebody else is watching" must not read as a
+    // refusal aimed at this page.
+    expect(
+      await screen.findByText(/Full-resolution capture taken at 3840×2160\..*Closed 1 other live view/),
+    ).toBeInTheDocument();
+
+    // ...and the picture comes back, once the camera is serving again.
+    const resumed = await screen.findByAltText("Live camera view", {}, { timeout: 4000 });
+    expect(resumed.getAttribute("src")).toMatch(/^\/api\/live\?t=/);
+  });
+
+
   it("opens the live stream and closes it again", async () => {
     render(Page);
     await screen.findByText("Online");

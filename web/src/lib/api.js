@@ -72,12 +72,18 @@ export function getFrames(limit = 24) {
 
 /**
  * Take one still. The server stores it and returns the JPEG itself.
- * @returns {Promise<{blob: Blob, frameId: string | null}>}
+ * @returns {Promise<{blob: Blob, frameId: string | null, closedViewers: number}>}
  */
 export async function takeSnapshot() {
   const res = await fetch("/api/snapshot", { method: "POST" });
   if (!res.ok) throw await toError(res);
-  return { blob: await res.blob(), frameId: res.headers.get("x-frame-id") };
+  return {
+    blob: await res.blob(),
+    frameId: res.headers.get("x-frame-id"),
+    // Streams the server had to close to free the camera - another tab, or the
+    // phone that still had the page open. Zero is the common case.
+    closedViewers: Number(res.headers.get("x-closed-viewers") ?? 0) || 0,
+  };
 }
 
 /**

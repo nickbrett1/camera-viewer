@@ -10,10 +10,68 @@ viewers.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
 import httpx
 
 from camera_viewer.app import LiveGate, create_app
+from camera_viewer.config import Config
+
+JPEG = b"\xff\xd8\xff\xe0not really a jpeg\xff\xd9"
+
+
+def _fake_tiny(request: httpx.Request) -> httpx.Response:
+    """The two upstreams, answered without a camera or a network."""
+    path = request.url.path
+    if path == "/snapshot":
+        return httpx.Response(200, content=JPEG, headers={"content-type": "image/jpeg"})
+    if path == "/viewtest":
+        return httpx.Response(
+            200,
+            json={
+                "width": 3840,
+                "height": 2160,
+                "bytes": len(JPEG),
+                "path": "/data/viewtest/a.jpg",
+                "name": "a.jpg",
+                "taken_at": "2026-12-13T00:00:00Z",
+                "url": "/viewtest/latest.jpg",
+            },
+        )
+    if path == "/viewtest/latest.jpg":
+        return httpx.Response(200, content=JPEG, headers={"content-type": "image/jpeg"})
+    if path == "/state":
+        return httpx.Response(
+            200,
+            json={
+                "source": {
+                    "online": True,
+                    "resolution": {"width": 1920, "height": 1080},
+                    "desired_fps": 15,
+                    "captured_fps": 15,
+                }
+            },
+        )
+    return httpx.Response(200, json={"camera_present": True})
+
+
+@contextlib.asynccontextmanager
+async def _client(app):
+    """A client against the app, with its lifespan actually run.
+
+    `ASGITransport` does not fire startup events, and `TinyClient` is opened in
+    the lifespan - so without this every route answers "used before open()".
+    """
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, base_url="http://viewer") as client:
+            yield client
+
+def _app(tmp_path):
+    return create_app(
+        config=Config(data_dir=tmp_path),
+        transport=httpx.MockTransport(_fake_tiny),
+    )
 
 
 def test_a_viewer_is_counted_and_released():
@@ -116,12 +174,11 @@ def test_extra_leaves_do_not_drive_the_count_negative():
     asyncio.run(scenario())
 
 
-def test_close_endpoint_reports_what_it_did():
-    app = create_app()
+def test_close_endpoint_reports_what_it_did(tmp_path):
+    app = _app(tmp_path)
 
     async def scenario() -> None:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://viewer") as client:
+        async with _client(app) as client:
             # Nothing open: an honest false, not a 404 the page has to guess at.
             empty = await client.post("/api/live/close?t=abc")
             assert empty.status_code == 200
@@ -146,5 +203,93 @@ def test_close_endpoint_reports_what_it_did():
 
             # Without a token there is nothing to stop, and no way to guess.
             assert (await client.post("/api/live/close")).json()["stopped"] is False
+
+    asyncio.run(scenario())
+
+
+def test_close_all_ends_every_stream():
+    """A capture needs the device, and the gate is shared by every device."""
+    gate = LiveGate()
+
+    async def scenario() -> None:
+        first = await gate.enter("phone")
+        second = await gate.enter("desktop")
+
+        async def consume(stop: asyncio.Event, token: str) -> None:
+            await stop.wait()
+            await gate.leave(token)
+
+        tasks = [
+            asyncio.create_task(consume(first, "phone")),
+            asyncio.create_task(consume(second, "desktop")),
+        ]
+        assert await gate.close_all() == 2
+        assert gate.count == 0
+        await asyncio.gather(*tasks)
+
+    asyncio.run(scenario())
+
+
+def test_a_still_takes_the_camera_from_another_device(tmp_path):
+    """The bug: live view on by default, so *somebody* always holds the gate.
+
+    The reader pressing Take still must not be refused because their own phone,
+    or a tab they forgot, is watching - and the answer has to say what it did.
+    """
+    app = _app(tmp_path)
+
+    async def scenario() -> None:
+        gate: LiveGate = app.state.gate
+        stop = await gate.enter("the-phone-in-a-pocket")
+
+        async def consume() -> None:
+            await stop.wait()
+            await gate.leave("the-phone-in-a-pocket")
+
+        consumer = asyncio.create_task(consume())
+        async with _client(app) as client:
+            res = await client.post("/api/snapshot")
+            assert res.status_code == 200
+            assert res.headers["x-closed-viewers"] == "1"
+            assert int(res.headers["x-frame-id"]) > 0
+        assert gate.count == 0
+        await consumer
+
+    asyncio.run(scenario())
+
+
+def test_a_view_test_takes_the_camera_from_another_device(tmp_path):
+    app = _app(tmp_path)
+
+    async def scenario() -> None:
+        gate: LiveGate = app.state.gate
+        stop = await gate.enter("a-forgotten-tab")
+
+        async def consume() -> None:
+            await stop.wait()
+            await gate.leave("a-forgotten-tab")
+
+        consumer = asyncio.create_task(consume())
+        async with _client(app) as client:
+            res = await client.post("/api/viewtest")
+            assert res.status_code == 200
+            assert res.json()["closed_viewers"] == 1
+            assert res.json()["frame"]["kind"] == "viewtest"
+        assert gate.count == 0
+        await consumer
+
+    asyncio.run(scenario())
+
+
+def test_nothing_is_closed_when_nobody_is_watching(tmp_path):
+    app = _app(tmp_path)
+
+    async def scenario() -> None:
+        gate: LiveGate = app.state.gate
+        async with _client(app) as client:
+            res = await client.post("/api/viewtest")
+            assert res.status_code == 200
+            assert res.json()["closed_viewers"] == 0
+        assert gate.count == 0
 
     asyncio.run(scenario())
