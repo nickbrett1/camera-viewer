@@ -233,8 +233,18 @@ export function cameraHealth(health) {
 
   const streamer = payload.ustreamer;
   if (streamer && typeof streamer === "object") {
+    // `restarts` counts recoveries only: ustreamer died and the supervisor
+    // brought it back. That is the only one of these that is a fault, so it is
+    // the only one that can go amber.
     if (typeof streamer.restarts === "number") {
       facts.push(fact("streamer_restarts", "Streamer restarts", String(streamer.restarts), streamer.restarts > 0));
+    }
+    // `switches` counts resolution switches, which restart the child on purpose
+    // because ustreamer only reads `--resolution` at startup. Counting them as
+    // restarts lit this card amber after ordinary use, and a warning that is
+    // always on is not a warning. Shown only when there is something to show.
+    if (typeof streamer.switches === "number" && streamer.switches > 0) {
+      facts.push(fact("streamer_switches", "Resolution switches", String(streamer.switches)));
     }
     if (typeof streamer.uptime_s === "number") {
       facts.push(fact("streamer_uptime", "Streamer up for", duration(streamer.uptime_s)));

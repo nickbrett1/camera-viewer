@@ -32,7 +32,7 @@ const cameraOnline = {
     nic_mbps: 10000,
     camera_present: true,
     brio_usb_speed: "5000M",
-    ustreamer: { running: true, pid: 1144, uptime_s: 12799.1, restarts: 0 },
+    ustreamer: { running: true, pid: 1144, uptime_s: 12799.1, restarts: 0, switches: 2 },
   },
 };
 
@@ -642,6 +642,10 @@ describe("camera viewer page", () => {
     expect(screen.getByText("USB link")).toBeInTheDocument();
     expect(screen.getByText("5000M")).toBeInTheDocument();
     expect(screen.getByText("Streamer restarts")).toBeInTheDocument();
+    // A resolution switch restarts the child on purpose, so it gets its own
+    // row and no amber - the row above is for recoveries only.
+    expect(screen.getByText("Resolution switches")).toBeInTheDocument();
+    expect(screen.getByText("2")).toBeInTheDocument();
     expect(screen.getByText("Streamer up for")).toBeInTheDocument();
 
     // The box numbers are collapsed to one word: a raw 41 °C with no baseline

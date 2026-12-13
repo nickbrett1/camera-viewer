@@ -78,7 +78,7 @@ describe("format helpers", () => {
     nic_mbps: 10000,
     camera_present: true,
     brio_usb_speed: "5000M",
-    ustreamer: { running: true, pid: 1144, uptime_s: 12799.1, restarts: 0 },
+    ustreamer: { running: true, pid: 1144, uptime_s: 12799.1, restarts: 0, switches: 0 },
   };
 
   it("puts the camera's own signals in the camera card", () => {
@@ -104,6 +104,34 @@ describe("format helpers", () => {
     expect(warned).toEqual(["camera_present", "brio_usb_speed", "streamer_restarts"]);
     // Uptime is a fact about the restart, not a second alarm about it.
     expect(facts.find((fact) => fact.key === "streamer_uptime").value).toBe("42 s");
+  });
+
+  it("shows deliberate resolution switches without calling them a fault", () => {
+    // ustreamer is stopped and started on purpose when the resolution changes.
+    // Counting that as a restart left this row permanently amber after ordinary
+    // use, which is the same as having no warning at all.
+    const facts = cameraHealth({
+      camera_present: true,
+      brio_usb_speed: "5000M",
+      ustreamer: { restarts: 0, switches: 6, uptime_s: 31 },
+    });
+    const switches = facts.find((fact) => fact.key === "streamer_switches");
+    expect(switches.value).toBe("6");
+    expect(switches.warn).toBe(false);
+    // No recoveries: the only rows that could warn are the device facts.
+    expect(facts.some((fact) => fact.key === "streamer_restarts" && fact.warn)).toBe(false);
+  });
+
+  it("hides the switch row when nothing has been switched", () => {
+    const keys = cameraHealth(tiny).map((fact) => fact.key);
+    expect(keys).not.toContain("streamer_switches");
+  });
+
+  it("still reads a brio that predates the split", () => {
+    // Rolling deploy: the viewer is updated before tiny is, so `switches` can
+    // be absent while `restarts` still means the old, conflated thing.
+    const facts = cameraHealth({ ustreamer: { restarts: 4, uptime_s: 90 } });
+    expect(facts.map((fact) => fact.key)).toEqual(["streamer_restarts", "streamer_uptime"]);
   });
 
   it("keeps the box numbers separate, with units, and never the container's veth", () => {
