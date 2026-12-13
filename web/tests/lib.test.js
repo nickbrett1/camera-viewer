@@ -85,11 +85,13 @@ describe("format helpers", () => {
     const facts = cameraHealth(tiny);
     expect(facts.map((fact) => fact.key)).toEqual([
       "camera_present",
-      "brio_usb_speed",
+      "brio_4k_capable",
       "streamer_restarts",
       "streamer_uptime",
     ]);
-    expect(facts.find((fact) => fact.key === "brio_usb_speed").value).toBe("5000M");
+    // The row states the conclusion, not the negotiated rate: the rate is
+    // evidence, and it only earns its place when the answer is no.
+    expect(facts.find((fact) => fact.key === "brio_4k_capable").value).toBe("Yes (USB 3, 5 Gb/s)");
     expect(facts.find((fact) => fact.key === "streamer_uptime").value).toBe("3 h 33 m");
     expect(facts.every((fact) => fact.warn === false)).toBe(true);
   });
@@ -101,9 +103,23 @@ describe("format helpers", () => {
       ustreamer: { restarts: 3, uptime_s: 42 },
     });
     const warned = facts.filter((fact) => fact.warn).map((fact) => fact.key);
-    expect(warned).toEqual(["camera_present", "brio_usb_speed", "streamer_restarts"]);
+    expect(warned).toEqual(["camera_present", "brio_4k_capable", "streamer_restarts"]);
+    // A USB 2 link is why a 4K capture fails, so the row says so plainly.
+    expect(facts.find((fact) => fact.key === "brio_4k_capable").value).toBe("No (USB 2, 480 Mb/s)");
     // Uptime is a fact about the restart, not a second alarm about it.
     expect(facts.find((fact) => fact.key === "streamer_uptime").value).toBe("42 s");
+  });
+
+  it("formats the link rate in the units that read, and copes with a broken one", () => {
+    // 10 Gb/s is USB 3.1/3.2: still 4K-capable, and "10000M" is not how anyone
+    // says it.
+    const [ten] = cameraHealth({ brio_usb_speed: "10000M" }).filter((f) => f.key === "brio_4k_capable");
+    expect(ten.value).toBe("Yes (USB 3, 10 Gb/s)");
+    expect(ten.warn).toBe(false);
+
+    const [unreadable] = cameraHealth({ brio_usb_speed: "unknown" }).filter((f) => f.key === "brio_4k_capable");
+    expect(unreadable.value).toBe("Unknown");
+    expect(unreadable.warn).toBe(true);
   });
 
   it("shows deliberate resolution switches without calling them a fault", () => {

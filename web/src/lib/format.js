@@ -185,7 +185,8 @@ export function formatHealthValue(value) {
  * container, so they describe the container's `eth0` veth pair (10000 Mb/s of
  * virtual link), not the USB adapter the camera shares a controller with. A
  * number that answers a different question than it appears to is worse than no
- * number; the honest answer is `brio_usb_speed`.
+ * number; the honest answer is `brio_usb_speed`, rendered as capability rather
+ * than as a rate.
  */
 
 /**
@@ -225,10 +226,28 @@ export function cameraHealth(health) {
   if (typeof payload.camera_present === "boolean") {
     facts.push(fact("camera_present", "Camera present", payload.camera_present ? "Yes" : "No", !payload.camera_present));
   }
-  if (typeof payload.brio_usb_speed === "string") {
-    // 480M is USB 2.0: the Brio caps at 1080p there and a 4K capture simply
-    // fails, which is worth an amber row rather than a quiet string.
-    facts.push(fact("brio_usb_speed", "USB link", payload.brio_usb_speed, payload.brio_usb_speed === "480M"));
+  if (typeof payload.brio_usb_speed === "string" && payload.brio_usb_speed.trim()) {
+    // The question this row answers is not "what did the port negotiate?" but
+    // "can this camera carry 4K to the box?" - and the raw rate only answers
+    // the first one. "5000M" is a measurement; "Yes (USB 3, 5 Gb/s)" is the
+    // verdict, with the evidence kept beside it for when it says no.
+    //
+    // The gate is 3 Gb/s rather than an arithmetic comparison against the
+    // stream, because the Brio withdraws its 4K modes entirely on a USB 2.0
+    // link: 480 Mb/s could nominally carry ~113 Mb/s of MJPEG, and it still
+    // cannot do 4K, because the device itself will not offer it. So this is a
+    // statement about the camera's capability, not a bandwidth calculation.
+    const mbps = Number.parseInt(payload.brio_usb_speed, 10);
+    if (Number.isFinite(mbps) && mbps > 0) {
+      const capable = mbps >= 3000;
+      const generation = mbps >= 3000 ? "USB 3" : mbps >= 400 ? "USB 2" : "USB 1";
+      const rate = mbps >= 1000 ? `${Number((mbps / 1000).toFixed(1))} Gb/s` : `${mbps} Mb/s`;
+      facts.push(
+        fact("brio_4k_capable", "4K capable", `${capable ? "Yes" : "No"} (${generation}, ${rate})`, !capable),
+      );
+    } else {
+      facts.push(fact("brio_4k_capable", "4K capable", "Unknown", true));
+    }
   }
 
   const streamer = payload.ustreamer;

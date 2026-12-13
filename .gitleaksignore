@@ -14,3 +14,12 @@
 # Do not paste a secret here. A finding means rotate first, then decide whether
 # the detector was right. Put the reason for a suppression in the commit
 # message or on a comment line above the fingerprint.
+
+# `brio_4k_capable` is a health-row key name, not a credential. The
+# generic-api-key rule sees `key === "<17 high-entropy chars>"` in the tests and
+# calls it an assignment; the string is a lookup key that also appears in
+# src/lib/format.js as a plain argument.
+web/tests/lib.test.js:generic-api-key:94
+web/tests/lib.test.js:generic-api-key:108
+web/tests/lib.test.js:generic-api-key:116
+web/tests/lib.test.js:generic-api-key:120

@@ -637,10 +637,11 @@ describe("camera viewer page", () => {
     render(Page);
     await screen.findByText("Online");
 
-    // The camera card answers "can it see?" — device, USB link, supervisor.
+    // The camera card answers "can it see, and can it carry 4K?" — device,
+    // link capability, supervisor. The rate is evidence, not the answer.
     expect(screen.getByText("Camera present")).toBeInTheDocument();
-    expect(screen.getByText("USB link")).toBeInTheDocument();
-    expect(screen.getByText("5000M")).toBeInTheDocument();
+    expect(screen.getByText("4K capable")).toBeInTheDocument();
+    expect(screen.getByText("Yes (USB 3, 5 Gb/s)")).toBeInTheDocument();
     expect(screen.getByText("Streamer restarts")).toBeInTheDocument();
     // A resolution switch restarts the child on purpose, so it gets its own
     // row and no amber - the row above is for recoveries only.
