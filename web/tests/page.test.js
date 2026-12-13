@@ -195,30 +195,36 @@ describe("camera viewer page", () => {
     render(Page);
     await screen.findByText("Online");
     expect(screen.getByText("capture 15 fps")).toBeInTheDocument();
-    expect(screen.getByText("stream 14 fps")).toBeInTheDocument();
-    // Same number, once in the diagnostics card.
-    expect(screen.getByText("Streamed fps")).toBeInTheDocument();
+    // Nothing is streaming here, so nothing claims a send rate - and no empty
+    // "stream — fps" row either.
+    expect(screen.queryByText(/^stream \d+ fps$/)).not.toBeInTheDocument();
   });
 
-  it("warns when the stream falls behind what the camera delivers", async () => {
+  it("hides the send rate until ustreamer's average has settled", async () => {
     respond("GET", "/api/camera", () =>
       json({
         ...cameraOnline,
+        live_viewers: 1,
         ustreamer: {
           ...cameraOnline.ustreamer,
           result: {
             ...cameraOnline.ustreamer.result,
-            source: { ...cameraOnline.ustreamer.result.source, captured_fps: 15 },
-            stream: { clients: 1, clients_stat: { a: { fps: 6 } } },
+            stream: { clients: 1, clients_stat: { a: { fps: 1 } } },
           },
         },
       }),
     );
     render(Page);
     await screen.findByText("Online");
-    // A 15-captured / 6-sent stream is the network, most likely at 4K, and it
-    // has to look different from a camera that is merely slow.
-    expect(screen.getByText("stream 6 fps")).toHaveClass("text-amber-300");
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+
+    // A stream two seconds old reports "1 fps" while the picture is plainly
+    // painting at fifteen. Under a live image that number is a lie, and an
+    // amber one, so it is not shown yet.
+    expect(await screen.findByAltText("Live camera view")).toBeInTheDocument();
+    expect(screen.queryByText("stream 1 fps")).not.toBeInTheDocument();
+    // The capture rate is a device measurement and is true immediately.
+    expect(screen.getByText("capture 15 fps")).toBeInTheDocument();
   });
 
   it("warns when the camera delivers fewer frames than ustreamer asked for", async () => {

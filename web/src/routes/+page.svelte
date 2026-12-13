@@ -36,6 +36,12 @@
   // measurement, it is a memory. Idle, nothing changes fast enough to be worth
   // three requests every few seconds.
   const LIVE_POLL_MS = 3_000;
+  // ustreamer's per-client frame rate is an average that starts at the first
+  // frame and climbs: a stream two seconds old reports "1 fps" while the
+  // picture is plainly painting at fifteen. Believing that number would mean
+  // showing an alarming amber lie every time the page is opened, so the figure
+  // stays hidden until the average has had time to mean something.
+  const STREAM_RATE_SETTLE_MS = 9_000;
   // An MJPEG <img> fires no `load`; the only honest signal that frames are
   // arriving is naturalWidth becoming non-zero. If that has not happened after
   // this long, the stream is not coming and the page says so instead of
@@ -84,6 +90,9 @@
   // One automatic retry per failure, not per second: the budget resets when a
   // stream is seen to be live again. Plain `let`: nothing renders from it.
   let streamRetryUsed = false;
+  // When this stream was seen painting, for the settle above. 0 means no
+  // stream, which is also why a stale timestamp can never leak across opens.
+  let liveSince = $state(0);
   /** @type {ReturnType<typeof setTimeout>|undefined} */
   let retryTimer;
 
@@ -144,6 +153,11 @@
   // Asked for, achieved, and actually sent - three numbers that fail for three
   // different reasons, which is why the strip shows them apart.
   const rates = $derived(frameRates(camera));
+  // Recomputed whenever the camera is re-read, which while watching is every
+  // few seconds - so the settle expires on the tick it should.
+  const streamSettled = $derived(
+    liveState === "live" && liveSince > 0 && Date.now() - liveSince >= STREAM_RATE_SETTLE_MS,
+  );
   // What the camera says it is running at. "custom" is a real answer - a
   // ustreamer started by hand at some other size must not light up HD or 4K -
   // and "" means the side query did not answer at all.
@@ -262,6 +276,7 @@
         // Frames are arriving: a later failure is a new event, not the same
         // one still going wrong.
         streamRetryUsed = false;
+        liveSince = Date.now();
         clearInterval(probeTimer);
         // The last camera read predates this stream, so its viewer count and
         // its client frame rate describe a moment when nobody was watching.
@@ -280,6 +295,7 @@
   }
 
   function stopLive() {
+    liveSince = 0;
     // Two releases, because the browser cannot be trusted with either.
     // Clearing the src is the local abort, and it works in Chrome only while
     // the element is still attached. The POST is the one that matters when it
@@ -755,7 +771,7 @@
                       : ""} fps
                   </span>
                 {/if}
-                {#if rates.streamed}
+                {#if rates.streamed && streamSettled}
                   <span
                     title="Frames per second this stream is being sent at, end to end"
                     class={rates.short ? "font-medium text-amber-300" : ""}
@@ -848,7 +864,7 @@
             <!-- The end-to-end number, next to the two the device reports:
                  a 15-captured / 6-sent 4K stream is a network problem, and
                  only looking at both makes that visible. -->
-            {#if rates.streamed || liveOpen}
+            {#if streamSettled || rates.streamed}
               <div class="flex items-baseline justify-between gap-3">
                 <dt class="text-slate-400">Streamed fps</dt>
                 <dd
@@ -856,7 +872,7 @@
                     ? 'font-semibold text-amber-300'
                     : 'text-slate-200'}"
                 >
-                  {rates.streamed || "—"}
+                  {streamSettled && rates.streamed ? rates.streamed : "—"}
                 </dd>
               </div>
             {/if}
