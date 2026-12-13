@@ -104,6 +104,16 @@ function setVisibility(state) {
 }
 beforeEach(() => {
   routes = new Map();
+  // jsdom never fetches an `img` src, so `naturalWidth` stays 0 and the page's
+  // "are frames arriving?" probe never fires - which makes a whole class of
+  // behaviour invisible to tests. Fake it for stream urls only, so the probe
+  // is exercised exactly as it is in a browser.
+  Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+    configurable: true,
+    get() {
+      return String(this.getAttribute("src") ?? "").startsWith("/api/live") ? 1920 : 0;
+    },
+  });
   // Live view starts itself on load unless `?live=0`. The idle-state tests are
   // about the page *before* anyone watches, so they opt out; the autostart
   // tests set the url back to "/" and assert the stream opens.
@@ -123,6 +133,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete HTMLImageElement.prototype.naturalWidth;
   vi.restoreAllMocks();
   // Whatever a test simulated, the next one starts from a visible document.
   setVisibility("visible");
@@ -154,6 +165,18 @@ describe("camera viewer page", () => {
     expect(screen.getByText("Desired fps")).toBeInTheDocument();
     // The strip's own readout: asked-for 15, delivered 15.
     expect(screen.getByText("capture 15 fps")).toBeInTheDocument();
+  });
+
+  it("re-reads the camera as soon as the stream starts painting", async () => {
+    render(Page);
+    await screen.findByText("Online");
+    const reads = () => globalThis.fetch.mock.calls.filter(([url]) => String(url) === "/api/camera").length;
+    expect(reads()).toBe(1);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Start live view" }));
+    // The read at mount predates the stream: it says 0 viewers and no client
+    // rate, which is true of the moment before the click and of nothing after.
+    await waitFor(() => expect(reads()).toBeGreaterThan(1), { timeout: 3000 });
   });
 
   it("shows the rate the stream is actually being sent at", async () => {

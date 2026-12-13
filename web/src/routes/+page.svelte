@@ -31,6 +31,11 @@
   // because the case that matters is the camera dropping out while the page is
   // open, and nobody is watching for that.
   const POLL_MS = 10_000;
+  // While the stream is open the status line is a set of live numbers - capture
+  // rate, send rate, viewers - and a ten-second-old frame rate is not a
+  // measurement, it is a memory. Idle, nothing changes fast enough to be worth
+  // three requests every few seconds.
+  const LIVE_POLL_MS = 3_000;
   // An MJPEG <img> fires no `load`; the only honest signal that frames are
   // arriving is naturalWidth becoming non-zero. If that has not happened after
   // this long, the stream is not coming and the page says so instead of
@@ -108,7 +113,7 @@
   // change.
   let pseudoFullscreen = $state(false);
   const fullscreenActive = $derived(isFullscreen || pseudoFullscreen);
-  /** @type {ReturnType<typeof setInterval>|undefined} */
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
   let pollTimer;
   /** @type {ReturnType<typeof setInterval>|undefined} */
   let probeTimer;
@@ -258,6 +263,10 @@
         // one still going wrong.
         streamRetryUsed = false;
         clearInterval(probeTimer);
+        // The last camera read predates this stream, so its viewer count and
+        // its client frame rate describe a moment when nobody was watching.
+        // Re-read now rather than leaving the new numbers to the next tick.
+        refreshCamera();
       }
     }, 200);
 
@@ -471,7 +480,13 @@
     // tiny cannot hold the stored gallery hostage behind it.
     refreshCamera();
     refreshFrames();
-    pollTimer = setInterval(refreshCamera, POLL_MS);
+    // Chained timeouts rather than setInterval, because the gap depends on
+    // whether anyone is watching *now*.
+    const poll = async () => {
+      await refreshCamera();
+      pollTimer = setTimeout(poll, liveOpen ? LIVE_POLL_MS : POLL_MS);
+    };
+    pollTimer = setTimeout(poll, POLL_MS);
     // `fullscreenchange` is the only reliable source of truth: Escape and the
     // browser's own chrome leave full screen without ever calling our button.
     const onFullscreenChange = () => {
@@ -509,7 +524,7 @@
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
-      clearInterval(pollTimer);
+      clearTimeout(pollTimer);
       stopLive();
       // Leaving the page must not leave the document scroll-locked.
       document.documentElement.style.overflow = "";
