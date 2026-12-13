@@ -374,7 +374,7 @@ describe("camera viewer page", () => {
     ).toHaveLength(closesAfterStop);
   });
 
-  it("takes a still out of a running live view", async () => {
+  it("takes a still out of a running live view, then puts the stream back", async () => {
     const jpeg = new Blob(["jpeg"], { type: "image/jpeg" });
     respond("POST", "/api/snapshot", () => ({
       ok: true,
@@ -395,7 +395,6 @@ describe("camera viewer page", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Take still" }));
 
     expect(await screen.findByText("Still captured and stored.")).toBeInTheDocument();
-    expect(screen.getByText("Frame #43")).toBeInTheDocument();
     // The stream goes first, so the capture is not refused by the very gate
     // it just lowered.
     const urls = globalThis.fetch.mock.calls.map(([input]) => String(input));
@@ -404,6 +403,35 @@ describe("camera viewer page", () => {
     expect(closeAt).toBeGreaterThanOrEqual(0);
     expect(stillAt).toBeGreaterThan(closeAt);
     expect(screen.queryByText(/a live view is open/i)).not.toBeInTheDocument();
+
+    // ...and the picture comes back, because a still is a glance rather than
+    // a decision to stop watching.
+    const resumed = await screen.findByAltText("Live camera view");
+    expect(resumed.getAttribute("src")).toMatch(/^\/api\/live\?t=/);
+    expect(screen.getByRole("button", { name: "Stop live view" })).toBeInTheDocument();
+  });
+
+  it("does not start a stream after a still that was never watching", async () => {
+    const jpeg = new Blob(["jpeg"], { type: "image/jpeg" });
+    respond("POST", "/api/snapshot", () => ({
+      ok: true,
+      status: 200,
+      statusText: "",
+      headers: { get: () => null },
+      json: async () => ({}),
+      blob: async () => jpeg,
+    }));
+    globalThis.URL.createObjectURL = vi.fn(() => "blob:still-44");
+    globalThis.URL.revokeObjectURL = vi.fn();
+
+    // ?live=0 from beforeEach: the reader chose the idle page.
+    render(Page);
+    await screen.findByText("Online");
+    await fireEvent.click(screen.getByRole("button", { name: "Take still" }));
+    expect(await screen.findByText("Still captured and stored.")).toBeInTheDocument();
+
+    expect(screen.queryByAltText("Live camera view")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start live view" })).toBeInTheDocument();
   });
 
   it("separates what the camera is doing from what the box is doing", async () => {

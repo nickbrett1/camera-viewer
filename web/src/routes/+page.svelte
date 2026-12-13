@@ -319,12 +319,16 @@
   async function snapshot() {
     if (busy) return;
     busy = "snapshot";
+    // A still is a glance, not a mode change: if the reader was watching, they
+    // are put back in front of the stream when the frame has landed. The
+    // capture needs the camera to itself, so this is the only way to keep both.
+    const wasLive = liveOpen;
     try {
       // With live view on by default, this cannot be a button that refuses:
       // ustreamer holds the device while anyone is watching, so the honest
       // move is to stop watching. `stopLive` resolves once the server has
       // released its gate, which is what makes the capture legal.
-      if (liveOpen) await stopLive();
+      if (wasLive) await stopLive();
       const { blob, frameId } = await takeSnapshot();
       const url = URL.createObjectURL(blob);
       objectUrls.push(url);
@@ -340,6 +344,9 @@
       showNotice(errorMessage(error, "The still could not be taken"), "error");
     } finally {
       busy = "";
+      // Reopened even when the capture failed: the reader lost their picture
+      // to an error, and leaving them on a frozen frame compounds it.
+      if (wasLive) startLive();
     }
   }
 
