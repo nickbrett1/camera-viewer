@@ -12,8 +12,9 @@
     ustreamerSource,
   } from "$lib/format.js";
 
-  // A status line that only refreshes when a button is pressed goes stale in
-  // the one case it matters: the camera dropping out while the page is open.
+  // Nothing on this page is refreshed by hand any more: the status line polls,
+  // because the case that matters is the camera dropping out while the page is
+  // open, and nobody is watching for that.
   const POLL_MS = 10_000;
   // An MJPEG <img> fires no `load`; the only honest signal that frames are
   // arriving is naturalWidth becoming non-zero. If that has not happened after
@@ -154,11 +155,6 @@
     }
   }
 
-  async function refreshAll() {
-    checking = true;
-    await Promise.all([refreshCamera(), refreshFrames()]);
-  }
-
   function startLive() {
     // An MJPEG <img> cannot report *why* it failed, so refuse up front when the
     // status line already knows tiny is unreachable: the reader gets the reason
@@ -264,7 +260,10 @@
   }
 
   onMount(() => {
-    refreshAll();
+    // Two independent reads on load: the status line first, so a slow or dead
+    // tiny cannot hold the stored gallery hostage behind it.
+    refreshCamera();
+    refreshFrames();
     pollTimer = setInterval(refreshCamera, POLL_MS);
     // `fullscreenchange` is the only reliable source of truth: Escape and the
     // browser's own chrome leave full screen without ever calling our button.
@@ -318,14 +317,6 @@
           ></span>
           {statusLabel}
         </span>
-        <button
-          type="button"
-          onclick={refreshAll}
-          disabled={checking}
-          class="rounded-lg border border-slate-700 bg-slate-800/60 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
-        >
-          Refresh
-        </button>
       </div>
     </header>
 
