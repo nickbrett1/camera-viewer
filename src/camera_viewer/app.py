@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import Config
 from .store import FrameStore
 from .tiny import TinyClient, TinyRejected, TinyUnavailable
+from .weather import WeatherClient
 
 WEB_DIST = Path("web/build")
 
@@ -118,8 +119,13 @@ class LiveGate:
 def create_app(
     config: Config | None = None,
     transport: Any = None,
+    weather_transport: Any = None,
 ) -> FastAPI:
-    """Build the app. `transport` is the seam the fake-tiny tests use."""
+    """Build the app.
+
+    `transport` and `weather_transport` are the seams the tests use: a fake
+    tiny with no camera, and canned Open-Meteo answers with no network.
+    """
     cfg = config or Config.from_env()
     store = FrameStore(cfg.data_dir)
     tiny = TinyClient(
@@ -128,21 +134,31 @@ def create_app(
         timeout_s=cfg.tiny_timeout_s,
         transport=transport,
     )
+    weather = WeatherClient(
+        cfg.weather_lat,
+        cfg.weather_lon,
+        timeout_s=cfg.weather_timeout_s,
+        ttl_s=cfg.weather_ttl_s,
+        transport=weather_transport,
+    )
     gate = LiveGate()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         store.init()
         await tiny.open()
+        await weather.open()
         try:
             yield
         finally:
             await tiny.close()
+            await weather.close()
 
     app = FastAPI(title="camera-viewer", lifespan=lifespan)
     app.state.config = cfg
     app.state.store = store
     app.state.tiny = tiny
+    app.state.weather = weather
     app.state.gate = gate
 
     @app.get("/healthz")
@@ -186,6 +202,18 @@ def create_app(
         except TinyUnavailable:
             resolution = None
 
+        # The outside temperature at the camera. Not a `problem` and not part
+        # of `reachable`: it comes from a third-party API, and a weather
+        # service that is down has nothing to do with whether the camera works.
+        # `current()` never raises and the answer is cached, so this costs one
+        # quick read most of the time and no request at all for ten minutes
+        # after a successful one.
+        weather_now: dict[str, Any] | None = None
+        try:
+            weather_now = await weather.current()
+        except Exception:  # noqa: BLE001 - weather is decoration, never the camera
+            weather_now = None
+
         return JSONResponse(
             {
                 "reachable": not problems,
@@ -194,6 +222,7 @@ def create_app(
                 "ustreamer": state,
                 "tiny": health,
                 "resolution": resolution,
+                "weather": weather_now,
             }
         )
 

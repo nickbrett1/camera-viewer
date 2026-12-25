@@ -15,6 +15,8 @@ const cameraOnline = {
   live_viewers: 0,
   // What tiny:8081 /resolution reports: the mode the camera is running at.
   resolution: { mode: "hd", width: 1920, height: 1080, persisted: true },
+  // The outside temperature at the camera, from Open-Meteo via the server.
+  weather: { temperature_c: 3.4, observed_at: "2026-12-25T08:00", source: "open-meteo", stale: false },
   ustreamer: {
     ok: true,
     result: {
@@ -165,6 +167,32 @@ describe("camera viewer page", () => {
     expect(screen.getByText("Desired fps")).toBeInTheDocument();
     // The strip's own readout: asked-for 15, delivered 15.
     expect(screen.getByText("capture 15 fps")).toBeInTheDocument();
+  });
+
+  it("shows the outside temperature in Celsius in the status strip", async () => {
+    render(Page);
+    await screen.findByText("Online");
+    const reading = screen.getByText("3 °C");
+    expect(reading).toBeInTheDocument();
+    expect(reading.getAttribute("title")).toContain("Outside temperature");
+  });
+
+  it("omits the temperature when the weather service did not answer", async () => {
+    respond("GET", "/api/camera", () => json({ ...cameraOnline, weather: null }));
+    render(Page);
+    await screen.findByText("Online");
+    // The box card's CPU temperature is still there - that is a different
+    // reading. What must be absent is the outside temperature.
+    expect(screen.queryByTitle(/Outside temperature/)).not.toBeInTheDocument();
+  });
+
+  it("marks a stale temperature as last known", async () => {
+    respond("GET", "/api/camera", () =>
+      json({ ...cameraOnline, weather: { ...cameraOnline.weather, stale: true } }),
+    );
+    render(Page);
+    await screen.findByText("Online");
+    expect(screen.getByText("3 °C").getAttribute("title")).toContain("last known");
   });
 
   it("re-reads the camera as soon as the stream starts painting", async () => {

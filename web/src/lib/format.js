@@ -144,6 +144,22 @@ export function formatResolution(source) {
 }
 
 /**
+ * The outside temperature at the camera, in whole degrees Celsius.
+ *
+ * Whole degrees on purpose: this answers "what is it like there?", and a
+ * tenth of a degree of an hourly weather-model grid is false precision on a
+ * status strip. `boxHealth`'s `cpu_temp_c` keeps its decimal - that one is a
+ * sensor reading, not an answer to a human question.
+ * @param {unknown} celsius
+ */
+export function formatTemperature(celsius) {
+  if (typeof celsius !== "number" || !Number.isFinite(celsius)) return "—";
+  // `|| 0` folds the -0 that Math.round(-0.4) produces, so a frosty morning
+  // never reads "-0 °C".
+  return `${Math.round(celsius) || 0} °C`;
+}
+
+/**
  * `cpu_temp_c` → `Cpu temp c`: readable, and predictable for any key.
  * @param {unknown} key
  */

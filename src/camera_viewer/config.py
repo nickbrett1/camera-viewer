@@ -38,6 +38,27 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+# Where the camera is, for the outside temperature. Manhattan's West Side, the
+# city the camera looks out over; Open-Meteo's grid is a few kilometres wide,
+# so any point in the city gives the same answer to a tenth of a degree and a
+# street-level address would be false precision. Override with WEATHER_LAT /
+# WEATHER_LON, or set both to "none" to switch the reading off.
+DEFAULT_WEATHER_LAT = 40.7712
+DEFAULT_WEATHER_LON = -73.9896
+
+
+def _optional_float(name: str, default: float | None) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    if raw.lower() in {"none", "off", "false"}:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class Config:
     """Resolved settings for one process."""
@@ -49,6 +70,12 @@ class Config:
     # collection gets its own decision; nothing here may switch it on.
     snapshot_poll_s: float = 0.0
     live_fps_cap: int = 15
+    # Outside temperature at the camera, from Open-Meteo (no API key). None on
+    # either coordinate switches the reading off.
+    weather_lat: float | None = DEFAULT_WEATHER_LAT
+    weather_lon: float | None = DEFAULT_WEATHER_LON
+    weather_timeout_s: float = 4.0
+    weather_ttl_s: float = 600.0
     data_dir: Path = Path("/data")
     host: str = "0.0.0.0"
     port: int = DEFAULT_PORT
@@ -69,6 +96,10 @@ class Config:
             tiny_timeout_s=_float("TINY_TIMEOUT_S", cls.tiny_timeout_s),
             snapshot_poll_s=_float("SNAPSHOT_POLL_S", cls.snapshot_poll_s),
             live_fps_cap=_int("LIVE_FPS_CAP", cls.live_fps_cap),
+            weather_lat=_optional_float("WEATHER_LAT", cls.weather_lat),
+            weather_lon=_optional_float("WEATHER_LON", cls.weather_lon),
+            weather_timeout_s=_float("WEATHER_TIMEOUT_S", cls.weather_timeout_s),
+            weather_ttl_s=_float("WEATHER_TTL_S", cls.weather_ttl_s),
             data_dir=Path(os.environ.get("DATA_DIR", str(cls.data_dir))),
             host=os.environ.get("HOST", cls.host),
             port=_int("PORT", DEFAULT_PORT),

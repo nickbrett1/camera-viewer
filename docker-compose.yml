@@ -33,6 +33,11 @@ services:
       # and must not switch on as a side effect of deploying this viewer.
       SNAPSHOT_POLL_S: ${SNAPSHOT_POLL_S:-0}
       LIVE_FPS_CAP: ${LIVE_FPS_CAP:-15}
+      # Outside temperature at the camera, from Open-Meteo (no API key). The
+      # default is Manhattan's West Side; the grid is city-wide, so a street
+      # address would be false precision. "none" switches the reading off.
+      WEATHER_LAT: ${WEATHER_LAT:-40.7712}
+      WEATHER_LON: ${WEATHER_LON:--73.9896}
       DATA_DIR: /data
     labels:
       - "com.centurylinklabs.watchtower.enable=true"

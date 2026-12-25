@@ -12,6 +12,7 @@
     errorMessage,
     formatBytes,
     formatResolution,
+    formatTemperature,
     frameRates,
     groupFrames,
     boxHealth,
@@ -171,6 +172,15 @@
   // and "" means the side query did not answer at all.
   const resolutionMode = $derived(
     typeof camera?.resolution?.mode === "string" ? camera.resolution.mode : "",
+  );
+  // The temperature outside the window at the camera, in Celsius, from
+  // Open-Meteo. Separate from `cpu_temp_c` in the box card: that is the sill
+  // box's own heat and a diagnostic, this is the weather where the camera is.
+  const weatherTemp = $derived(formatTemperature(camera?.weather?.temperature_c));
+  const weatherTitle = $derived(
+    camera?.weather?.stale
+      ? "Outside temperature at the camera — last known value, the weather service is not answering"
+      : "Outside temperature at the camera (Open-Meteo)",
   );
   /** @type {{mode: "hd"|"4k", label: string}[]} */
   const RESOLUTIONS = [
@@ -782,6 +792,9 @@
               {#if busy === "resolution"}
                 Switching…
               {:else}
+                {#if weatherTemp !== "—"}
+                  <span title={weatherTitle}>{weatherTemp}</span>
+                {/if}
                 <span>{formatResolution(ustreamer)}</span>
                 {#if rates.captured}
                   <span

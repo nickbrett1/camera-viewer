@@ -6,6 +6,7 @@ import {
   cameraHealth,
   formatHealthValue,
   formatResolution,
+  formatTemperature,
   frameRates,
   formatTime,
   humanizeKey,
@@ -51,6 +52,16 @@ describe("format helpers", () => {
     expect(formatResolution({})).toBe("—");
     expect(formatResolution({ width: "wide", height: 480 })).toBe("—");
     expect(formatResolution(null)).toBe("—");
+  });
+
+  it("formats the outside temperature in whole degrees Celsius", () => {
+    expect(formatTemperature(3.4)).toBe("3 °C");
+    expect(formatTemperature(-2.6)).toBe("-3 °C");
+    // A frosty morning must not read "-0 °C".
+    expect(formatTemperature(-0.4)).toBe("0 °C");
+    expect(formatTemperature(0)).toBe("0 °C");
+    expect(formatTemperature(undefined)).toBe("—");
+    expect(formatTemperature("cold")).toBe("—");
   });
 
   it("humanizes health keys", () => {
