@@ -26,6 +26,32 @@ from .weather import WeatherClient
 WEB_DIST = Path("web/build")
 
 
+class BuildAwareStaticFiles(StaticFiles):
+    """Static files with cache headers that match the file's name.
+
+    SvelteKit names built assets under `_app/immutable/` with a content hash,
+    so those never change under the same URL and can be cached for ever.
+
+    `index.html` has no hash in its name, and it is the file that decides which
+    hashed assets a browser asks for. Served with no `Cache-Control` at all,
+    browsers apply heuristic freshness to it - and the page then keeps running
+    whatever bundle it cached, however many times the container is redeployed.
+    That is not hypothetical: on 2026-12-25 a reader's tab was still on the
+    Dec 13 build, two deploys later, while the server had been serving the new
+    one all morning. `no-cache` means "store it, but always revalidate": the
+    ETag makes that a 304 when nothing changed, and the HTML can never be
+    stale.
+    """
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        if path.startswith("_app/immutable/"):
+            response.headers["cache-control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers.setdefault("cache-control", "no-cache")
+        return response
+
+
 class LiveGate:
     """Counts open live viewers, so the view test can refuse to steal the device.
 
@@ -360,7 +386,7 @@ def create_app(
         return JSONResponse({"stopped": stopped, "live_viewers": gate.count})
 
     if WEB_DIST.is_dir():
-        app.mount("/", StaticFiles(directory=str(WEB_DIST), html=True), name="web")
+        app.mount("/", BuildAwareStaticFiles(directory=str(WEB_DIST), html=True), name="web")
     else:
         @app.get("/")
         async def no_build() -> JSONResponse:
